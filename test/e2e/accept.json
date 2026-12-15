@@ -1,0 +1,28 @@
+{
+  "accept": [
+    {
+      "id": "accounts.uid0",
+      "severity": "critical",
+      "evidence": ["backdoor shell=/bin/bash"],
+      "reason": "e2e: every evidence line is covered, so the finding is accepted"
+    },
+    {
+      "id": "persistence.malicious",
+      "severity": "critical",
+      "evidence": ["/etc/cron.d/backdoor"],
+      "reason": "e2e: the finding lists other files too, so it must stay listed"
+    },
+    {
+      "id": "accounts.empty_password",
+      "severity": "high",
+      "evidence": ["*"],
+      "reason": "e2e: the finding is critical, so a rule for high must not match"
+    },
+    {
+      "id": "ssh.password_auth",
+      "severity": "medium",
+      "hosts": ["some-other-host"],
+      "reason": "e2e: a rule for another host must not match"
+    }
+  ]
+}

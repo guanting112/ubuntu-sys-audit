@@ -23,7 +23,7 @@ GOOS=linux GOARCH=$arch CGO_ENABLED=0 go build -o "$work/fakeimplant" ./test/e2e
 caddy_version=2.6.4
 curl -fsSL "https://github.com/caddyserver/caddy/releases/download/v$caddy_version/caddy_${caddy_version}_linux_$arch.tar.gz" | tar -xz -C "$work" caddy || exit 1
 mv "$work/caddy" "$work/caddy-e2e"
-cp test/e2e/plant.sh test/e2e/assert.py "$work/"
+cp test/e2e/plant.sh test/e2e/assert.py test/e2e/accept.json "$work/"
 chmod -R a+rX "$work"
 
 [ $# -gt 0 ] || set -- 18.04 20.04 22.04 24.04 26.04
@@ -52,6 +52,20 @@ for release in "$@"; do
 
 	docker exec "$name" sh -c '/opt/e2e/audit --json >/root/clean.json 2>/dev/null; python3 /opt/e2e/assert.py clean /root/clean.json' || status=1
 
+	# Two scans of a host that did not change must compare as equal. A service
+	# restarted in between has new PIDs in its evidence, which the keys that
+	# the fleet subcommand compares by leave out. The scans are offline, so a
+	# slow download cannot make them differ.
+	docker exec "$name" sh -c '
+		mkdir -p /root/same1 /root/same2
+		/opt/e2e/audit --json --offline >/root/same1/host.json 2>/dev/null
+		systemctl restart redis-server 2>/dev/null
+		for i in $(seq 30); do redis-cli ping 2>/dev/null | grep -q PONG && break; sleep 1; done
+		/opt/e2e/audit --json --offline >/root/same2/host.json 2>/dev/null
+		/opt/e2e/audit fleet --json --baseline /root/same1 /root/same2 >/root/same.json 2>/dev/null
+		python3 /opt/e2e/assert.py fleet-same /root/same.json /root/same1/host.json /root/same2/host.json
+	' || status=1
+
 	docker exec "$name" sh /opt/e2e/plant.sh >/dev/null 2>&1
 	# Run from /tmp, the way people often do, to confirm the tool ignores itself.
 	docker exec "$name" sh -c 'cp /opt/e2e/audit /tmp/audit; /tmp/audit --json >/root/dirty.json 2>/dev/null; python3 /opt/e2e/assert.py planted /root/dirty.json' 2>/dev/null || status=1
@@ -79,6 +93,41 @@ for release in "$@"; do
 		/opt/e2e/audit --json --offline --skip-fs -o /root/own.json >/dev/null 2>&1
 		[ "$(stat -c %a /root/own.json)" = 600 ] || { echo "  FAIL report is not mode 600"; exit 1; }
 		echo "  -o: refused unsafe paths, kept exit 2, report mode 600"
+	' 2>/dev/null || status=1
+
+	# The fleet subcommand on this host's reports. Against the report saved
+	# above, a new account, authorized key and listening port must show as
+	# changes: all three land in Info lists, where no finding changes level.
+	# Then the accept list, and a CVE question asked of the lookup report.
+	docker exec "$name" sh -c '
+		mkdir -p /root/before /root/after
+		cp /root/own.json /root/before/host.json
+		useradd -m -s /bin/bash e2e-new
+		mkdir -p /home/e2e-new/.ssh
+		ssh-keygen -q -t ed25519 -N "" -C e2e-fleet -f /root/e2e-fleet-key
+		cp /root/e2e-fleet-key.pub /home/e2e-new/.ssh/authorized_keys
+		chown -R e2e-new:e2e-new /home/e2e-new/.ssh && chmod 700 /home/e2e-new/.ssh && chmod 600 /home/e2e-new/.ssh/authorized_keys
+		setsid python3 -m http.server 4444 --bind 0.0.0.0 >/dev/null 2>&1 &
+		for i in $(seq 20); do python3 -c "import socket; socket.create_connection((\"127.0.0.1\", 4444), 1)" 2>/dev/null && break; sleep 1; done
+		/opt/e2e/audit --json --offline --skip-fs >/root/after/host.json 2>/dev/null
+
+		/opt/e2e/audit fleet --json --baseline /root/before /root/after >/root/changed.json 2>/dev/null; code=$?
+		[ "$code" = 2 ] || { echo "  FAIL fleet exited $code for a host with critical findings"; exit 1; }
+		python3 /opt/e2e/assert.py fleet-changed /root/changed.json || exit 1
+
+		/opt/e2e/audit fleet --json --accept /opt/e2e/accept.json /root/after >/root/accepted.json 2>/dev/null
+		python3 /opt/e2e/assert.py fleet-accept /root/accepted.json || exit 1
+
+		/opt/e2e/audit fleet --detail --min-severity info --accept /opt/e2e/accept.json --baseline /root/before /root/after >/root/fleet.txt 2>/dev/null
+		python3 /opt/e2e/assert.py fleet-text /root/fleet.txt || exit 1
+
+		/opt/e2e/audit fleet --cve CVE-2024-6387 /root/lookup.json >/root/asked.txt 2>&1; code=$?
+		[ "$code" != 3 ] && ! grep -q "did not ask about" /root/asked.txt ||
+			{ echo "  FAIL fleet --cve did not take the answer a lookup report holds (exit $code)"; exit 1; }
+		/opt/e2e/audit fleet --cve CVE-2020-0001 /root/lookup.json >/root/unasked.txt 2>&1; code=$?
+		[ "$code" = 3 ] && grep -q "did not ask about CVE-2020-0001" /root/unasked.txt ||
+			{ echo "  FAIL fleet --cve read a lookup of other CVEs as an answer (exit $code)"; exit 1; }
+		echo "  fleet --cve: took the lookup answer, named the CVE that was not asked about"
 	' 2>/dev/null || status=1
 
 	docker exec "$name" sh -c '

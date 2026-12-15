@@ -376,8 +376,188 @@ def check_text(raw):
     return failures
 
 
+def only_host(rollup):
+    """The roll-ups in this test are of one host, so they hold one row."""
+    if len(rollup["hosts"]) != 1 or rollup.get("unreadable"):
+        return None, [f"expected one host and no unreadable report: {len(rollup['hosts'])} hosts, {rollup.get('unreadable')}"]
+    changes = rollup.get("changes") or []
+    return (changes[0] if changes else None), []
+
+
+def listener_lines(path, word):
+    report = json.loads(load(path))
+    return sorted(
+        line
+        for finding in report["findings"]
+        if finding["id"] == "network.listeners"
+        for line in finding.get("evidence", [])
+        if word in line
+    )
+
+
+def check_fleet_same(rollup, before, after):
+    """A host scanned twice with nothing changed must compare as unchanged."""
+    change, failures = only_host(rollup)
+    if failures:
+        return failures
+    if change is None or change.get("note"):
+        return [f"the two scans were not compared: {change}"]
+    if change.get("coarse"):
+        failures.append("the reports carry keys, so the comparison must not be coarse")
+    for sign, key in (("+", "added"), ("-", "removed")):
+        failures += [
+            f"unchanged host shows a change: {sign} [{c['severity']}] {c['id']}: {c.get('key') or c.get('title')}"
+            for c in change.get(key, [])
+        ]
+    if change.get("uncompared"):
+        failures.append(f"{change['uncompared']} items were not compared on an unchanged host")
+    # The comparison only proves something if the evidence did differ.
+    old, new = listener_lines(before, "redis"), listener_lines(after, "redis")
+    if not old or not new:
+        failures.append("no redis listener in the reports, so the restart tested nothing")
+    elif old == new:
+        failures.append("redis kept its PID, so the restart tested nothing")
+    else:
+        print(f"    no change across a restart: {old[0].split()[2]} became {new[0].split()[2]}")
+    return failures
+
+
+def check_fleet_changed(rollup):
+    """What the test added to the host must show as added, by its key."""
+    change, failures = only_host(rollup)
+    if failures:
+        return failures
+    if change is None or change.get("note"):
+        return [f"the two scans were not compared: {change}"]
+    added = [(c["id"], c.get("key", "")) for c in change.get("added", [])]
+    for finding_id, text, what in (
+        ("network.listeners", ":4444", "the new listening port"),
+        ("ssh.keys", "e2e-new", "the new authorized key"),
+        ("accounts.summary", "e2e-new", "the new account"),
+    ):
+        hits = [key for fid, key in added if fid == finding_id and text in key]
+        if not hits:
+            failures.append(f"{what} is not among the changes under {finding_id}")
+        elif "pid=" in hits[0]:
+            failures.append(f"a key carries a PID: {hits[0]}")
+        else:
+            print(f"    + {finding_id}: {hits[0]}")
+    if len(added) > 15:
+        failures.append(f"{len(added)} additions for three changes to the host: {added[:20]}")
+    listed = [e.get("since") for g in rollup["findings"] if g["id"] == "network.listeners" for e in g["entries"]]
+    if listed != ["changed"]:
+        failures.append(f"the list of listening ports should be marked as changed: {listed}")
+    return failures
+
+
+def check_fleet_accept(rollup):
+    """An accept rule takes a finding off the list only when it covers all of it."""
+    _, failures = only_host(rollup)
+    if failures:
+        return failures
+    listed = {g["id"]: g for g in rollup["findings"]}
+    accepted = {a["id"] for a in rollup.get("accepted", [])}
+    if accepted != {"accounts.uid0"}:
+        failures.append(f"only accounts.uid0 should be accepted, got {sorted(accepted)}")
+    if "accounts.uid0" in listed:
+        failures.append("an accepted finding is still listed")
+    if rollup["hosts"][0]["accepted"] != 1 or rollup["summary"]["accepted"] != 1:
+        failures.append("the accepted finding is not counted as accepted")
+    cron = listed.get("persistence.malicious")
+    if not cron:
+        failures.append("a finding with evidence the rule does not cover was accepted")
+    elif len(cron["entries"][0].get("uncovered", [])) != len(cron["entries"][0]["evidence"]) - 1:
+        failures.append(f"the uncovered evidence lines are not named: {cron['entries'][0].get('uncovered')}")
+    for finding_id, why in (("accounts.empty_password", "another severity"), ("ssh.password_auth", "another host")):
+        if finding_id not in listed:
+            failures.append(f"{finding_id} was accepted by a rule for {why}")
+    if rollup["summary"]["critical"] < 10:
+        failures.append(f"the planted critical findings are gone from the roll-up: {rollup['summary']}")
+    if not failures:
+        print(f"    accepted {sorted(accepted)}, kept persistence.malicious for {len(cron['entries'][0]['uncovered'])} uncovered lines")
+    return failures
+
+
+def check_fleet_text(raw):
+    failures = []
+    if "\x1b" in raw or "\x07" in raw:
+        failures.append("raw terminal escape in the fleet text")
+    for needle in ("Changes since the earlier reports", "Accepted, not counted above", "! not covered by the accept list:", "[Critical] "):
+        if needle not in raw:
+            failures.append(f"fleet text lacks {needle!r}")
+    failures += [f"secret leaked into fleet text: {s}" for s in SECRETS if s.lower() in raw.lower()]
+    return failures
+
+
+def fleet_main(mode, path):
+    raw = load(path)
+    if mode == "fleet-text":
+        failures = check_fleet_text(raw)
+    else:
+        rollup = json.loads(raw)
+        if rollup.get("kind") != "fleet" or rollup.get("schema_version") != 1:
+            failures = [f"not a fleet roll-up: kind={rollup.get('kind')} schema_version={rollup.get('schema_version')}"]
+        elif mode == "fleet-same":
+            failures = check_fleet_same(rollup, sys.argv[3], sys.argv[4])
+        elif mode == "fleet-changed":
+            failures = check_fleet_changed(rollup)
+        else:
+            failures = check_fleet_accept(rollup)
+    failures += check_text(raw)
+    print(f"  {mode}: {'ok' if not failures else 'failed'}")
+    for failure in failures:
+        print("  FAIL", failure)
+    sys.exit(1 if failures else 0)
+
+
+def check_schema(report, mode):
+    """Reports carry what the fleet subcommand reads them by."""
+    failures = []
+    if report.get("schema_version") != 1:
+        failures.append(f"schema_version is {report.get('schema_version')}, want 1")
+    ran = {c["id"] for c in report["checks"]}
+    for finding in report["findings"]:
+        if finding.get("check") not in ran:
+            failures.append(f"{finding['id']} names the check {finding.get('check')!r}, which did not run")
+            break
+    for finding in report["findings"]:
+        for key in finding.get("keys", []):
+            if re.search(r"\bpid[= ]\d", key) or "modified in the last" in key:
+                failures.append(f"a key of {finding['id']} carries something that changes between scans: {key}")
+        for cve in finding.get("cves", []):
+            if not re.fullmatch(r"CVE-\d{4}-\d{4,}", cve):
+                failures.append(f"{finding['id']} lists {cve!r} as a CVE ID")
+        if finding["severity"] in ("ok", "skipped") and finding.get("keys"):
+            failures.append(f"{finding['id']} is {finding['severity']} but has keys")
+    def some(finding_id, field):
+        # An ID can occur more than once, as with one nginx per copy found.
+        return any(f.get(field) for f in report["findings"] if f["id"] == finding_id)
+
+    if mode == "planted":
+        for finding_id in ("network.listeners", "accounts.summary", "persistence.unowned", "integrity.binaries_key", "filesystem.suid_critical"):
+            if not some(finding_id, "keys"):
+                failures.append(f"{finding_id} has no keys to compare scans by")
+        for finding_id in ("web.caddy.upstream", "web.nginx.upstream", "cve.lxd.advisories"):
+            if not some(finding_id, "cves"):
+                failures.append(f"{finding_id} lists no CVE IDs")
+    if mode == "lookup":
+        failures += [
+            f"{f['id']} does not name its CVE in cves: {f.get('cves')}"
+            for f in report["findings"]
+            if f["id"].startswith("cve.lookup.") and f.get("cves") != [f["id"][len("cve.lookup."):]]
+        ]
+    # A notice may name no CVE, so not every package has some, but a host
+    # behind on its updates has at least one that does.
+    missing = [f for f in report["findings"] if f["id"].startswith("cve.pkg.")]
+    if missing and not any(f.get("cves") for f in missing):
+        failures.append(f"none of the {len(missing)} packages with missing fixes lists a CVE ID")
+    return failures
+
+
 def main():
     mode, path = sys.argv[1], sys.argv[2]
+    if mode.startswith("fleet-"):
+        fleet_main(mode, path)
     raw = load(path)
     report = json.loads(raw)
     if mode == "clean":
@@ -387,6 +567,7 @@ def main():
     else:
         failures = check_planted(report, raw)
     failures += check_text(raw)
+    failures += check_schema(report, mode)
     failures += [f"check {c['id']} errored: {c['error']}" for c in report["checks"] if c.get("error")]
     summary = report["summary"]
     print(f"  {mode}: {summary} in {report['duration_ms']} ms")
