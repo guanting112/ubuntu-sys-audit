@@ -30,6 +30,14 @@ jobs:
           cache: false
       - run: go vet ./...
       - run: go test ./...
+      # The fleet subcommand also ships for macOS, so the packages it is made
+      # of must keep building there. The rest of the code is Linux only.
+      - name: Build and vet the fleet subcommand for macOS
+        env:
+          GOOS: darwin
+        run: |
+          go vet . ./internal/fleet ./internal/model ./internal/output
+          go build -o /dev/null .
       - name: Fail on known vulnerabilities in reachable code
         run: go run golang.org/x/vuln/cmd/govulncheck@v1.9.0 ./...
 
@@ -66,24 +74,28 @@ jobs:
           go-version: "1.27"
           check-latest: true
           cache: false
+      # Linux binaries scan a host. macOS ones hold only the fleet subcommand,
+      # which rolls up the reports where they were collected.
       - name: Build static binaries
         env:
           CGO_ENABLED: "0"
-          GOOS: linux
           VERSION: ${{ github.ref_name }}
         run: |
           mkdir -p dist
-          for arch in amd64 arm64; do
-            GOARCH="$arch" go build -trimpath -ldflags "-s -w -X main.version=$VERSION" \
-              -o "dist/ubuntu-sys-audit-linux-$arch" .
+          for os in linux darwin; do
+            for arch in amd64 arm64; do
+              GOOS="$os" GOARCH="$arch" go build -trimpath -ldflags "-s -w -X main.version=$VERSION" \
+                -o "dist/ubuntu-sys-audit-$os-$arch" .
+            done
           done
-          cd dist && sha256sum ubuntu-sys-audit-linux-* > SHA256SUMS
+          cd dist && sha256sum ubuntu-sys-audit-linux-* ubuntu-sys-audit-darwin-* > SHA256SUMS
       # SHA256SUMS sits next to the binaries, so it only catches corruption. This
       # proves a build came from this workflow: gh attestation verify <file> -R <repo>
       - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
         id: attest
         with:
-          subject-path: dist/ubuntu-sys-audit-linux-*
+          # One pattern for all four binaries. SHA256SUMS does not match it.
+          subject-path: dist/ubuntu-sys-audit-*-*
       # The same attestation as a release asset, so it can be verified with
       # gh attestation verify --bundle, and Scorecard sees a signed release.
       - name: Attach the attestation bundle

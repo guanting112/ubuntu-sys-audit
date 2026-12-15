@@ -4,12 +4,17 @@ LDFLAGS := -s -w -X main.version=$(VERSION)
 .PHONY: build test fuzz e2e clean
 
 # Static Linux binaries. CGO is off, so they do not depend on the host's glibc
-# and the same file runs on every supported Ubuntu release.
+# and the same file runs on every supported Ubuntu release. The macOS binaries
+# hold only the fleet subcommand, for rolling up reports on the machine they
+# were collected to: the scan reads a running Ubuntu host and exists only in
+# the Linux builds.
 build:
 	@mkdir -p dist
 	GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/ubuntu-sys-audit-linux-amd64 .
 	GOOS=linux GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/ubuntu-sys-audit-linux-arm64 .
-	cd dist && shasum -a 256 ubuntu-sys-audit-linux-* > SHA256SUMS
+	GOOS=darwin GOARCH=arm64 CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/ubuntu-sys-audit-darwin-arm64 .
+	GOOS=darwin GOARCH=amd64 CGO_ENABLED=0 go build -trimpath -ldflags "$(LDFLAGS)" -o dist/ubuntu-sys-audit-darwin-amd64 .
+	cd dist && shasum -a 256 ubuntu-sys-audit-linux-* ubuntu-sys-audit-darwin-* > SHA256SUMS
 
 # Unit tests need Linux, so on macOS they run in a container. They run as a non
 # root user to match CI, where root only code paths are not exercised.
