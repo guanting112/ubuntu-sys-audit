@@ -4,7 +4,6 @@ import (
 	"fmt"
 	"io"
 	"os"
-	"regexp"
 	"sort"
 	"strings"
 	"time"
@@ -13,28 +12,9 @@ import (
 	"ubuntu-sys-audit/internal/oval"
 )
 
-var cveIDPattern = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
-
-// ParseCVEList reads the --cve value: IDs separated by commas or spaces, in any
-// case. Repeats are dropped and the order is kept.
-func ParseCVEList(s string) ([]string, error) {
-	var out []string
-	seen := map[string]bool{}
-	for _, field := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
-		id := strings.ToUpper(field)
-		if !cveIDPattern.MatchString(id) {
-			return nil, fmt.Errorf("not a CVE ID: %s", field)
-		}
-		if !seen[id] {
-			seen[id] = true
-			out = append(out, id)
-		}
-	}
-	if len(out) == 0 {
-		return nil, fmt.Errorf("no CVE IDs given")
-	}
-	return out, nil
-}
+// ParseCVEList reads the --cve value. The parser lives in model, which also
+// builds where the scan does not, so the fleet subcommand reads the same form.
+func ParseCVEList(s string) ([]string, error) { return model.ParseCVEList(s) }
 
 // ChecksFor returns the checks a scan with these options runs. Looking up CVEs
 // is a quick question asked across a fleet, so it runs on its own.
@@ -127,6 +107,7 @@ func lookupFinding(r oval.CVEResult, host model.Host, pro bool) model.Finding {
 		f := finding(id, cat, model.Info, r.ID+": not in Ubuntu's CVE data for "+release)
 		f.Detail = "Ubuntu lists no affected package for this release. The CVE may not affect Ubuntu, may be too new to be in the data, or may be mistyped."
 		f.Refs = []string{ref}
+		f.CVEs = []string{r.ID}
 		f.Focus = true
 		return f
 	}
@@ -214,6 +195,9 @@ func lookupFinding(r oval.CVEResult, host model.Host, pro bool) model.Finding {
 	f.Detail = strings.TrimSpace(f.Detail + kernelNote)
 	f.Evidence = evidence
 	f.Refs = []string{ref}
+	// On every answer, so a fleet roll-up can tell a host that answered "not
+	// affected" from one that was never asked.
+	f.CVEs = []string{r.ID}
 	f.Focus = true
 	return f
 }

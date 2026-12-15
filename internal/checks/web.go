@@ -382,7 +382,7 @@ func nginxUpstreamFindings(c *Context, instances []webInstance) []model.Finding 
 		}
 		seen[key] = true
 		worst := model.Info
-		var ev []string
+		var ev, cves []string
 		for _, a := range advisories {
 			if !a.Affects(ver) {
 				continue
@@ -391,6 +391,7 @@ func nginxUpstreamFindings(c *Context, instances []webInstance) []model.Finding 
 			if sev < worst {
 				worst = sev
 			}
+			cves = append(cves, a.CVEs...)
 			ev = append(ev, fmt.Sprintf("[%s] %s  %s  affects %s, fixed in %s", a.Severity, a.Title, strings.Join(a.CVEs, " "), a.Vulnerable, a.NotVulnerable))
 		}
 		label := fmt.Sprintf("nginx %s (%s)", ver, originLabel(inst.Origin))
@@ -401,6 +402,7 @@ func nginxUpstreamFindings(c *Context, instances []webInstance) []model.Finding 
 		f := finding("web.nginx.upstream", cat, worst, fmt.Sprintf("%s is affected by %s", label, plural(len(ev), "nginx.org advisory")))
 		f.Detail = "This is based on version ranges. Many nginx vulnerabilities are exploitable only with specific modules enabled, such as HTTP/3, but a version in range should still be upgraded. This source gets no fixes through Ubuntu USNs."
 		f.Evidence = ev
+		f.CVEs = model.CVEIDs(cves)
 		f.Refs = []string{"https://nginx.org/en/security_advisories.html"}
 		f.Remediation = "Upgrade to a fixed version listed by nginx.org."
 		f.Focus = true

@@ -713,13 +713,16 @@ func caddyVulnFinding(inst caddyInstance, caddyHits, otherHits, stdHits []govuln
 	for _, e := range otherHits {
 		f.Evidence = append(f.Evidence, describe(e, e.Module))
 	}
+	var aliases []string
 	for _, list := range [][]govuln.Entry{caddyHits, stdHits, otherHits} {
 		for _, e := range list {
 			if len(f.Refs) < 5 {
 				f.Refs = append(f.Refs, "https://pkg.go.dev/vuln/"+e.ID)
 			}
+			aliases = append(aliases, e.Aliases...)
 		}
 	}
+	f.CVEs = model.CVEIDs(aliases)
 	switch {
 	case inst.Origin == "upstream-repo":
 		f.Remediation = "sudo apt update && sudo apt install --only-upgrade caddy, then restart Caddy."

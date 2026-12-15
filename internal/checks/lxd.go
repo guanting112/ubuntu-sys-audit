@@ -359,7 +359,7 @@ func lxdVersionFindings(c *Context, version string) []model.Finding {
 		out = append(out, f)
 	}
 
-	var affected []string
+	var affected, cves []string
 	worst := model.Info
 	var refs []string
 	if advisoryErr == nil {
@@ -379,6 +379,7 @@ func lxdVersionFindings(c *Context, version string) []model.Finding {
 				line += "  no fix on this branch"
 			}
 			affected = append(affected, line)
+			cves = append(cves, a.CVE)
 			if s := lxdSeverity(a.Severity); s < worst {
 				worst = s
 			}
@@ -390,6 +391,7 @@ func lxdVersionFindings(c *Context, version string) []model.Finding {
 			f := finding("cve.lxd.advisories", cat, worst, fmt.Sprintf("LXD %s is affected by %s", version, plural(len(affected), "published advisory")))
 			f.Detail = "Ubuntu's USN data does not cover the LXD snap, so these come from Canonical's LXD advisories. Many need access to the LXD API or a malicious image, so check who can reach it."
 			f.Evidence = affected
+			f.CVEs = model.CVEIDs(cves)
 			f.Remediation = refresh
 			f.Refs = append(refs, lxdAdvisoryURL)
 			f.Focus = true

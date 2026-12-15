@@ -37,6 +37,31 @@ func (s Severity) Label() string { return severityLabels[s] }
 
 func (s Severity) MarshalJSON() ([]byte, error) { return json.Marshal(s.String()) }
 
+// UnmarshalJSON reads the key MarshalJSON writes. A level this version does not
+// know is an error: a report must not be read with a finding's rank guessed.
+func (s *Severity) UnmarshalJSON(b []byte) error {
+	var key string
+	if err := json.Unmarshal(b, &key); err != nil {
+		return fmt.Errorf("severity is not a string")
+	}
+	sev, ok := ParseSeverity(key)
+	if !ok {
+		return fmt.Errorf("unknown severity %q", Sanitize(truncate(key, 40)))
+	}
+	*s = sev
+	return nil
+}
+
+// ParseSeverity reads a severity key such as "high", in any case.
+func ParseSeverity(key string) (Severity, bool) {
+	for i, k := range severityKeys {
+		if strings.EqualFold(key, k) {
+			return Severity(i), true
+		}
+	}
+	return Medium, false
+}
+
 // Category groups findings.
 type Category string
 
@@ -88,7 +113,11 @@ func (c Category) Label() string {
 // through Clean, because it can carry process names, file names or config
 // lines controlled by whoever has access to the host.
 type Finding struct {
-	ID          string   `json:"id"`
+	ID string `json:"id"`
+	// Check is the ID of the check that produced the finding, as listed under
+	// the report's checks. When that check did not finish, its other findings
+	// are incomplete too.
+	Check       string   `json:"check,omitempty"`
 	Category    Category `json:"category"`
 	Severity    Severity `json:"severity"`
 	Title       string   `json:"title"`
@@ -96,7 +125,15 @@ type Finding struct {
 	Evidence    []string `json:"evidence,omitempty"`
 	Remediation string   `json:"remediation,omitempty"`
 	Refs        []string `json:"refs,omitempty"`
-	Focus       bool     `json:"focus,omitempty"`
+	// CVEs lists every CVE ID the finding covers, sorted. Evidence shortens
+	// long lists for reading, so this is the field to query reports by.
+	CVEs []string `json:"cves,omitempty"`
+	// Keys names each thing the finding lists, such as a listening port or an
+	// authorized key, in a form that stays the same from one scan to the next.
+	// Evidence is written for people and holds PIDs and counts, so two reports
+	// are compared by their keys. A finding with none is compared as a whole.
+	Keys  []string `json:"keys,omitempty"`
+	Focus bool     `json:"focus,omitempty"`
 	// Requested marks a skipped check the operator turned off with a flag, which
 	// does not make the scan incomplete.
 	Requested bool `json:"requested,omitempty"`
@@ -182,19 +219,29 @@ func (s Summary) Count(sev Severity) int {
 	}
 }
 
+// SchemaVersion is the version of the report's JSON layout. Fields are only
+// added within a version. It goes up when a field is removed or changes
+// meaning, so a reader can refuse a report it would misread. Reports written
+// before v0.1.19 carry no version and read as 0: they have no cves or keys.
+const SchemaVersion = 1
+
+// ToolName is the report's tool field, which tells a reader what wrote it.
+const ToolName = "ubuntu-sys-audit"
+
 // Report is the complete scan result.
 type Report struct {
-	Tool       string          `json:"tool"`
-	Version    string          `json:"version"`
-	ScannedAt  time.Time       `json:"scanned_at"`
-	DurationMS int64           `json:"duration_ms"`
-	Host       Host            `json:"host"`
-	Summary    Summary         `json:"summary"`
-	Incomplete bool            `json:"incomplete"`
-	Findings   []Finding       `json:"findings"`
-	Inventory  []InventoryItem `json:"inventory,omitempty"`
-	Stack      []StackItem     `json:"stack,omitempty"`
-	Checks     []CheckResult   `json:"checks"`
+	Tool          string          `json:"tool"`
+	Version       string          `json:"version"`
+	SchemaVersion int             `json:"schema_version"`
+	ScannedAt     time.Time       `json:"scanned_at"`
+	DurationMS    int64           `json:"duration_ms"`
+	Host          Host            `json:"host"`
+	Summary       Summary         `json:"summary"`
+	Incomplete    bool            `json:"incomplete"`
+	Findings      []Finding       `json:"findings"`
+	Inventory     []InventoryItem `json:"inventory,omitempty"`
+	Stack         []StackItem     `json:"stack,omitempty"`
+	Checks        []CheckResult   `json:"checks"`
 }
 
 // Finalize sorts findings and recomputes the summary.
@@ -339,20 +386,127 @@ func unsafeRune(r rune) bool {
 
 // Clean redacts, sanitizes and truncates a line of evidence.
 func Clean(s string) string {
-	s = Sanitize(Redact(s))
-	if r := []rune(s); len(r) > maxLineRunes {
-		s = string(r[:maxLineRunes]) + "…"
+	return truncate(Sanitize(Redact(s)), maxLineRunes)
+}
+
+func truncate(s string, max int) string {
+	if r := []rune(s); len(r) > max {
+		return string(r[:max]) + "…"
 	}
 	return s
 }
 
-// CleanFinding applies Clean to every text field of a finding.
+// CleanLine is Clean for a field that must stay on one line.
+func CleanLine(s string) string {
+	return strings.ReplaceAll(Clean(s), "\n", " ")
+}
+
+// CleanFinding applies Clean to every text field of a finding. Cleaning a
+// finding twice changes nothing, so a report read back from a file can be
+// cleaned again instead of trusting whoever wrote it.
 func CleanFinding(f Finding) Finding {
-	f.Title = strings.ReplaceAll(Clean(f.Title), "\n", " ")
+	f.ID = CleanLine(f.ID)
+	f.Check = CleanLine(f.Check)
+	f.Category = Category(CleanLine(string(f.Category)))
+	f.Title = CleanLine(f.Title)
 	f.Detail = Clean(f.Detail)
 	f.Remediation = Clean(f.Remediation)
-	for i, e := range f.Evidence {
-		f.Evidence[i] = strings.ReplaceAll(Clean(e), "\n", " ")
+	for _, list := range [][]string{f.Evidence, f.Refs, f.CVEs, f.Keys} {
+		for i, e := range list {
+			list[i] = CleanLine(e)
+		}
 	}
 	return f
+}
+
+// CleanReport cleans every string of a report and recounts its summary. The
+// scan cleans findings as it produces them. This is for a report read back
+// from a file, which may come from a compromised host or from no host at all,
+// so neither its text nor its own counts are trusted.
+func CleanReport(r *Report) {
+	r.Tool = CleanLine(r.Tool)
+	r.Version = CleanLine(r.Version)
+	h := &r.Host
+	for _, f := range []*string{&h.Hostname, &h.OSName, &h.OSVersion, &h.Codename, &h.Kernel, &h.Arch} {
+		*f = CleanLine(*f)
+	}
+	for i := range r.Findings {
+		r.Findings[i] = CleanFinding(r.Findings[i])
+	}
+	for i := range r.Inventory {
+		it := &r.Inventory[i]
+		it.Name, it.Version, it.Source = CleanLine(it.Name), CleanLine(it.Version), CleanLine(it.Source)
+	}
+	for i := range r.Stack {
+		s := &r.Stack[i]
+		for _, f := range []*string{&s.Product, &s.Name, &s.Version, &s.Cycle, &s.Source, &s.Package, &s.Path, &s.Container, &s.Image, &s.EOL, &s.Status} {
+			*f = CleanLine(*f)
+		}
+		for j := range s.Listen {
+			s.Listen[j] = CleanLine(s.Listen[j])
+		}
+	}
+	for i := range r.Checks {
+		c := &r.Checks[i]
+		c.ID, c.Name, c.Error = CleanLine(c.ID), CleanLine(c.Name), CleanLine(c.Error)
+	}
+	r.Finalize()
+}
+
+var cveIDPattern = regexp.MustCompile(`^CVE-[0-9]{4}-[0-9]{4,}$`)
+
+// ParseCVEList reads a list of CVE IDs separated by commas or spaces, in any
+// case. Repeats are dropped and the order is kept.
+func ParseCVEList(s string) ([]string, error) {
+	var out []string
+	seen := map[string]bool{}
+	for _, field := range strings.FieldsFunc(s, func(r rune) bool { return r == ',' || r == ' ' || r == '\t' }) {
+		id := strings.ToUpper(field)
+		if !cveIDPattern.MatchString(id) {
+			return nil, fmt.Errorf("not a CVE ID: %s", field)
+		}
+		if !seen[id] {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	if len(out) == 0 {
+		return nil, fmt.Errorf("no CVE IDs given")
+	}
+	return out, nil
+}
+
+// CVEIDs returns the CVE IDs among the given strings, sorted and without
+// repeats, for a finding's CVEs field. Anything else, such as a GHSA ID, is
+// left out.
+func CVEIDs(lists ...[]string) []string {
+	var ids []string
+	for _, list := range lists {
+		for _, s := range list {
+			if id := strings.ToUpper(s); cveIDPattern.MatchString(id) {
+				ids = append(ids, id)
+			}
+		}
+	}
+	return SortedSet(ids)
+}
+
+// SortedSet returns the distinct, non-empty strings in order. Checks use it
+// for the cves and keys of a finding, so two scans of the same state write the
+// same list.
+func SortedSet(items []string) []string {
+	if len(items) == 0 {
+		return nil
+	}
+	out := append([]string(nil), items...)
+	sort.Strings(out)
+	n := 0
+	for i, s := range out {
+		if s == "" || (i > 0 && s == out[i-1]) {
+			continue
+		}
+		out[n] = s
+		n++
+	}
+	return out[:n]
 }

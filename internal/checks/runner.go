@@ -107,11 +107,12 @@ func Run(ctx context.Context, opts Options, onEvent func(Event)) *model.Report {
 	start := time.Now()
 	c := NewContext(ctx, opts)
 	report := &model.Report{
-		Tool:      "ubuntu-sys-audit",
-		Version:   opts.Version,
-		ScannedAt: start.UTC(),
-		Host:      c.Host,
-		Findings:  []model.Finding{},
+		Tool:          model.ToolName,
+		Version:       opts.Version,
+		SchemaVersion: model.SchemaVersion,
+		ScannedAt:     start.UTC(),
+		Host:          c.Host,
+		Findings:      []model.Finding{},
 	}
 	all := ChecksFor(opts)
 	for i, chk := range all {
@@ -127,8 +128,11 @@ func Run(ctx context.Context, opts Options, onEvent func(Event)) *model.Report {
 		onEvent(Event{Index: i, Total: len(all), Check: chk})
 		t0 := time.Now()
 		found, errText := runOne(ctx, c, chk)
+		// Keys come from the cleaned evidence, so a secret masked there cannot
+		// reach the report through them.
 		for j := range found {
-			found[j] = model.CleanFinding(found[j])
+			found[j].Check = chk.ID
+			found[j] = withKeys(model.CleanFinding(found[j]))
 		}
 		report.Findings = append(report.Findings, found...)
 		report.Checks = append(report.Checks, model.CheckResult{

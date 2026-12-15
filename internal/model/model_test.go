@@ -1,6 +1,8 @@
 package model
 
 import (
+	"encoding/json"
+	"reflect"
 	"strings"
 	"testing"
 )
@@ -103,5 +105,97 @@ func TestExitCode(t *testing.T) {
 	r.Finalize()
 	if r.Findings[0].Severity != High {
 		t.Errorf("findings not sorted by severity: %+v", r.Findings[0])
+	}
+}
+
+func TestSeverityReadsBackWhatItWrites(t *testing.T) {
+	for _, sev := range AllSeverities {
+		b, err := json.Marshal(sev)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got Severity
+		if err := json.Unmarshal(b, &got); err != nil || got != sev {
+			t.Errorf("%s: read back %v, err %v", b, got, err)
+		}
+	}
+	// A level this version does not know must not be guessed at: read as the
+	// zero value it would be critical, and as anything else it could hide one.
+	for _, bad := range []string{`"catastrophic"`, `""`, `2`, `null`, `"evil\u001b[2J"`} {
+		got := High
+		err := json.Unmarshal([]byte(bad), &got)
+		if err == nil {
+			t.Errorf("%s: read as %v, want an error", bad, got)
+		} else if strings.ContainsRune(err.Error(), 0x1b) {
+			t.Errorf("%s: the error carries the escape sequence: %q", bad, err)
+		}
+	}
+}
+
+func TestParseCVEList(t *testing.T) {
+	got, err := ParseCVEList("cve-2024-6387, CVE-2026-98432 CVE-2024-6387")
+	if err != nil || !reflect.DeepEqual(got, []string{"CVE-2024-6387", "CVE-2026-98432"}) {
+		t.Errorf("got %v, %v", got, err)
+	}
+	for _, bad := range []string{"", " , ", "CVE-24-1", "USN-1234-1", "CVE-2024-6387;rm"} {
+		if _, err := ParseCVEList(bad); err == nil {
+			t.Errorf("%q should be rejected", bad)
+		}
+	}
+}
+
+func TestCVEIDsKeepsOnlyCVEs(t *testing.T) {
+	got := CVEIDs([]string{"CVE-2026-0002", "GHSA-xxxx-yyyy-zzzz", "", "cve-2026-0001"}, []string{"CVE-2026-0002", "GO-2026-1"})
+	if want := []string{"CVE-2026-0001", "CVE-2026-0002"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	if got := CVEIDs(nil, []string{"GHSA-1"}); got != nil {
+		t.Errorf("no CVE IDs should give no list, so the field is left out: %v", got)
+	}
+}
+
+func TestSortedSet(t *testing.T) {
+	if got, want := SortedSet([]string{"b", "", "a", "b"}), []string{"a", "b"}; !reflect.DeepEqual(got, want) {
+		t.Errorf("got %v, want %v", got, want)
+	}
+	in := []string{"b", "a"}
+	SortedSet(in)
+	if in[0] != "b" {
+		t.Error("the input must not be reordered: evidence stays in the check's order")
+	}
+}
+
+// A report read back from a file is cleaned again. That is only safe to do
+// to every report if cleaning a clean one changes nothing.
+func TestCleanReportIsSafeToRepeatAndRecounts(t *testing.T) {
+	r := Report{
+		Tool: ToolName, Version: "v1\x1b[2J",
+		Host: Host{Hostname: "web\x1b]0;x\x07", Kernel: "6.8\n"},
+		// What the file claims, which the findings below contradict.
+		Summary: Summary{OK: 50},
+		Findings: []Finding{
+			{ID: "a.b", Check: "a\x1b", Category: "accounts", Severity: Critical, Title: "t\nu",
+				Evidence: []string{"password=hunter2 \x1b[31m"}, Keys: []string{"k\x1b"}, CVEs: []string{"CVE-2026-1\x07"}, Refs: []string{"https://x\x1b"}},
+			{ID: "c.d", Severity: Skipped},
+		},
+		Stack:     []StackItem{{Name: "PostgreSQL\x1b", Listen: []string{"0.0.0.0:5432\x1b"}}},
+		Inventory: []InventoryItem{{Name: "nginx\x1b"}},
+		Checks:    []CheckResult{{ID: "a\x1b", Error: "boom\x1b"}},
+	}
+	CleanReport(&r)
+	if r.Summary.Critical != 1 || r.Summary.OK != 0 || !r.Incomplete || r.ExitCode() != 2 {
+		t.Errorf("the summary must be recounted from the findings: %+v incomplete=%v", r.Summary, r.Incomplete)
+	}
+	once, err := json.Marshal(r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bytes := string(once); strings.Contains(bytes, `\u001b`) || strings.Contains(bytes, `\u0007`) || strings.Contains(bytes, "hunter2") {
+		t.Errorf("escape sequences or a secret survived: %s", bytes)
+	}
+	CleanReport(&r)
+	twice, _ := json.Marshal(r)
+	if string(once) != string(twice) {
+		t.Errorf("cleaning twice changed the report:\n%s\n%s", once, twice)
 	}
 }

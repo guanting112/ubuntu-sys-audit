@@ -251,6 +251,10 @@ func checkCVE(c *Context) []model.Finding {
 	for _, g := range groups {
 		f := finding("cve.pkg."+g.source, cat, g.worst, fmt.Sprintf("%s: %s missing, %s", g.source, plural(len(g.hits), "security notice"), plural(len(g.cves), "CVE")))
 		f.Focus = focusSources.MatchString(g.source)
+		for id := range g.cves {
+			f.CVEs = append(f.CVEs, id)
+		}
+		f.CVEs = model.CVEIDs(f.CVEs)
 
 		var names []string
 		for name := range g.binaries {
