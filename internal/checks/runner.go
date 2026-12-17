@@ -115,6 +115,7 @@ func Run(ctx context.Context, opts Options, onEvent func(Event)) *model.Report {
 		Findings:      []model.Finding{},
 	}
 	all := ChecksFor(opts)
+	ports := localPorts()
 	for i, chk := range all {
 		if ctx.Err() != nil {
 			break
@@ -132,7 +133,7 @@ func Run(ctx context.Context, opts Options, onEvent func(Event)) *model.Report {
 		// reach the report through them.
 		for j := range found {
 			found[j].Check = chk.ID
-			found[j] = withKeys(model.CleanFinding(found[j]))
+			found[j] = withKeys(model.CleanFinding(found[j]), ports)
 		}
 		report.Findings = append(report.Findings, found...)
 		report.Checks = append(report.Checks, model.CheckResult{

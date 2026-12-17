@@ -53,15 +53,29 @@ for release in "$@"; do
 	docker exec "$name" sh -c '/opt/e2e/audit --json >/root/clean.json 2>/dev/null; python3 /opt/e2e/assert.py clean /root/clean.json' || status=1
 
 	# Two scans of a host that did not change must compare as equal. A service
-	# restarted in between has new PIDs in its evidence, which the keys that
-	# the fleet subcommand compares by leave out. The scans are offline, so a
-	# slow download cannot make them differ.
+	# restarted in between has new PIDs in its evidence, and a program that
+	# lets the kernel pick its UDP port has a new port. The keys that the
+	# fleet subcommand compares by leave both out. The scans are offline, so a
+	# slow download cannot make them differ. The time sync client is stopped
+	# meanwhile: it holds a UDP socket only while it waits for an answer, and
+	# a socket that comes and goes is a change.
 	docker exec "$name" sh -c '
 		mkdir -p /root/same1 /root/same2
+		systemctl stop systemd-timesyncd 2>/dev/null
+		udp="import socket, time; s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM); s.bind((\"0.0.0.0\", 0)); time.sleep(600)"
+		python3 -c "$udp" >/dev/null 2>&1 &
+		udp_pid=$!
+		sleep 1
 		/opt/e2e/audit --json --offline >/root/same1/host.json 2>/dev/null
 		systemctl restart redis-server 2>/dev/null
 		for i in $(seq 30); do redis-cli ping 2>/dev/null | grep -q PONG && break; sleep 1; done
+		kill "$udp_pid"
+		python3 -c "$udp" >/dev/null 2>&1 &
+		udp_pid=$!
+		sleep 1
 		/opt/e2e/audit --json --offline >/root/same2/host.json 2>/dev/null
+		kill "$udp_pid"
+		systemctl start systemd-timesyncd 2>/dev/null
 		/opt/e2e/audit fleet --json --baseline /root/same1 /root/same2 >/root/same.json 2>/dev/null
 		python3 /opt/e2e/assert.py fleet-same /root/same.json /root/same1/host.json /root/same2/host.json
 	' || status=1

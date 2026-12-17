@@ -419,6 +419,14 @@ def check_fleet_same(rollup, before, after):
         failures.append("redis kept its PID, so the restart tested nothing")
     else:
         print(f"    no change across a restart: {old[0].split()[2]} became {new[0].split()[2]}")
+    old, new = listener_lines(before, "python3"), listener_lines(after, "python3")
+    old, new = [l for l in old if l.startswith("udp")], [l for l in new if l.startswith("udp")]
+    if len(old) != 1 or len(new) != 1:
+        failures.append(f"expected one UDP socket of the test in each scan: {old} and {new}")
+    elif old[0].split()[1] == new[0].split()[1]:
+        failures.append("the kernel gave the same UDP port twice, so nothing was tested")
+    else:
+        print(f"    no change for a UDP port the kernel picked: {old[0].split()[1]} became {new[0].split()[1]}")
     return failures
 
 
