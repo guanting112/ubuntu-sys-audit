@@ -56,6 +56,7 @@ func TestRedactMasksCredentials(t *testing.T) {
 		"nginx: worker process", "www-data ALL=(ALL) NOPASSWD:ALL", "PasswordAuthentication no",
 		"Cannot read /etc/passwd: permission denied", "ssh -p 2222 host", "mkdir -p /var/tmp/x",
 		"alice  uid=1000  shell=/bin/bash  password locked", "curl -fsSL https://example.com/a",
+		"spec_store_bypass: Vulnerable", "proxy_bypass=localhost", "BYPASS = on",
 	} {
 		if got := Redact(benign); got != benign {
 			t.Errorf("Redact changed benign text: %q -> %q", benign, got)

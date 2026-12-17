@@ -337,7 +337,13 @@ func Redact(s string) string {
 	s = keywordSecret.ReplaceAllStringFunc(s, func(match string) string {
 		m := keywordSecret.FindStringSubmatch(match)
 		// sudoers' NOPASSWD:ALL is a setting worth reading, not a secret.
-		if strings.HasPrefix(strings.ToLower(m[2]), "nopasswd") {
+		name := strings.ToLower(m[2])
+		if strings.HasPrefix(name, "nopasswd") {
+			return match
+		}
+		// "bypass" ends in a keyword without being one. Masking it hid the
+		// kernel's own "spec_store_bypass: Vulnerable".
+		if strings.HasSuffix(strings.TrimRight(name, "\"' \t=:"), "bypass") {
 			return match
 		}
 		return m[1] + m[2] + "***"
