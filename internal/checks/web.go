@@ -382,6 +382,7 @@ func nginxUpstreamFindings(c *Context, instances []webInstance) []model.Finding 
 		}
 		seen[key] = true
 		worst := model.Info
+		unrated := false
 		var ev, cves []string
 		for _, a := range advisories {
 			if !a.Affects(ver) {
@@ -391,8 +392,9 @@ func nginxUpstreamFindings(c *Context, instances []webInstance) []model.Finding 
 			if sev < worst {
 				worst = sev
 			}
+			unrated = unrated || a.Severity == ""
 			cves = append(cves, a.CVEs...)
-			ev = append(ev, fmt.Sprintf("[%s] %s  %s  affects %s, fixed in %s", a.Severity, a.Title, strings.Join(a.CVEs, " "), a.Vulnerable, a.NotVulnerable))
+			ev = append(ev, a.Line())
 		}
 		label := fmt.Sprintf("nginx %s (%s)", ver, originLabel(inst.Origin))
 		if len(ev) == 0 {
@@ -401,6 +403,9 @@ func nginxUpstreamFindings(c *Context, instances []webInstance) []model.Finding 
 		}
 		f := finding("web.nginx.upstream", cat, worst, fmt.Sprintf("%s is affected by %s", label, plural(len(ev), "nginx.org advisory")))
 		f.Detail = "This is based on version ranges. Many nginx vulnerabilities are exploitable only with specific modules enabled, such as HTTP/3, but a version in range should still be upgraded. This source gets no fixes through Ubuntu USNs."
+		if unrated {
+			f.Detail += " nginx.org states no severity for these advisories, so a version in range is rated High."
+		}
 		f.Evidence = ev
 		f.CVEs = model.CVEIDs(cves)
 		f.Refs = []string{"https://nginx.org/en/security_advisories.html"}
@@ -411,16 +416,21 @@ func nginxUpstreamFindings(c *Context, instances []webInstance) []model.Finding 
 	return out
 }
 
+// nginxSeverity is the level for an advisory that affects the installed
+// version. nginx.org stopped stating a severity in 2026, and an advisory this
+// tool cannot rate must not drop out of sight as Info: with no severity, or
+// one it does not know, a version in range is High, as for the other
+// upstream builds that get no fixes through Ubuntu.
 func nginxSeverity(s string) model.Severity {
 	switch s {
 	case "critical":
 		return model.Critical
-	case "high", "major":
-		return model.High
 	case "medium":
 		return model.Medium
+	case "low":
+		return model.Info
 	}
-	return model.Info
+	return model.High
 }
 
 func nginxConfigFindings(c *Context) []model.Finding {

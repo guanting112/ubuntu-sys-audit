@@ -18,6 +18,16 @@ type nginxAdvisory struct {
 	NotVulnerable string
 }
 
+// Line is the advisory as one evidence line. The severity is left out when
+// the page gave none.
+func (a nginxAdvisory) Line() string {
+	line := fmt.Sprintf("%s  %s  affects %s, fixed in %s", a.Title, strings.Join(a.CVEs, " "), a.Vulnerable, a.NotVulnerable)
+	if a.Severity != "" {
+		line = "[" + a.Severity + "] " + line
+	}
+	return line
+}
+
 var (
 	nginxEntryRe = regexp.MustCompile(`(?s)<li><p>(.*?)</p></li>`)
 	nginxCVERe   = regexp.MustCompile(`CVE-\d{4}-\d+`)

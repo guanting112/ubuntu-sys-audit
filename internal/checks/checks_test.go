@@ -22,6 +22,42 @@ const nginxPage = `<html><body><ul>
 <li><p>Navigation entry, not an advisory</p></li>
 </ul></body></html>`
 
+// The page as nginx.org has served it since late 2026: no severity line.
+const nginxPageUnrated = `<html><body><ul>
+<li><p>Use-after-free when discarding request body<br><a href="https://my.f5.com/manage/s/article/K000163952">Advisory</a><br><a href="https://www.cve.org/CVERecord?id=CVE-2026-137663">CVE-2026-137663</a><br>Not vulnerable: 1.31.11+, 1.30.9+<br>Vulnerable: 0.8.21-1.31.10</p></li>
+<li><p>Null pointer dereference vulnerability<br><a href="https://www.cve.org/CVERecord?id=CVE-2009-3896">CVE-2009-3896</a><br>Not vulnerable: 0.8.14+, 0.7.62+, 0.6.39+, 0.5.38+<br>Vulnerable: 0.1.0-0.8.13<br><a href="/download/patch.null.pointer.txt">The patch</a>  <a href="/download/patch.null.pointer.txt.asc">pgp</a></p></li>
+</ul></body></html>`
+
+// An advisory without a severity once made a vulnerable nginx an Info item.
+func TestNginxAdvisoryWithoutSeverityIsHigh(t *testing.T) {
+	advs := parseNginxAdvisories(nginxPageUnrated)
+	if len(advs) != 2 {
+		t.Fatalf("parsed %d advisories, want 2", len(advs))
+	}
+	a := advs[0]
+	if a.Severity != "" || len(a.CVEs) != 1 || a.CVEs[0] != "CVE-2026-137663" {
+		t.Errorf("severity %q, CVEs %v", a.Severity, a.CVEs)
+	}
+	if !a.Affects("1.24.0") || a.Affects("1.31.11") || a.Affects("1.30.9") {
+		t.Error("the version range was not read from an entry without a severity")
+	}
+	if got := a.Line(); got != "Use-after-free when discarding request body  CVE-2026-137663  affects 0.8.21-1.31.10, fixed in 1.31.11+, 1.30.9+" {
+		t.Errorf("evidence line %q", got)
+	}
+	rated := nginxAdvisory{Title: "T", Severity: "medium", CVEs: []string{"CVE-2020-0002"}, Vulnerable: "1.18.0", NotVulnerable: "1.18.1+"}
+	if got := rated.Line(); got != "[medium] T  CVE-2020-0002  affects 1.18.0, fixed in 1.18.1+" {
+		t.Errorf("evidence line %q", got)
+	}
+	for word, want := range map[string]model.Severity{
+		"": model.High, "moderate": model.High, "major": model.High, "high": model.High,
+		"critical": model.Critical, "medium": model.Medium, "low": model.Info,
+	} {
+		if got := nginxSeverity(word); got != want {
+			t.Errorf("nginxSeverity(%q) = %v, want %v", word, got, want)
+		}
+	}
+}
+
 func containsHan(s string) bool {
 	return strings.ContainsFunc(s, func(r rune) bool { return unicode.Is(unicode.Han, r) })
 }
