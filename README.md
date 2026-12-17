@@ -35,21 +35,21 @@ It helps answer questions like these, on one server or across a fleet:
 - **CVE results that account for backports.** Packages and the running kernel are compared against Canonical's Ubuntu Security Notices (USN) OVAL data, including fixes available only through ESM. A patched `nginx 1.18.0` is not reported just because of its version number.
 - **Read-only.** It writes no files unless you ask and never executes a program from the host, so a replaced `ps` or `ss` cannot feed it false output.
 - **Nothing to install.** One static binary for amd64 or arm64, with no agent or daemon.
-- **Built for fleets.** Collect JSON reports over SSH and act on the exit code.
+- **Built for fleets.** Collect JSON reports over SSH and act on the exit code. The `fleet` subcommand rolls them up: which hosts need attention, which share a finding, what changed since the last scan, and which lack the fix for a CVE.
 - **Works without internet access.** Point it at a local copy of the OVAL file.
 - **Gentle on production.** It runs at low CPU and idle I/O priority and uses at most 2 CPUs.
 - **Verifiable releases.** GitHub Actions builds the binaries and publishes build provenance attestations.
 
 ## Quick start
 
-Each release has two binaries. Run `dpkg --print-architecture` on the host to see which one it needs:
+Each release has two binaries that scan. Run `dpkg --print-architecture` on the host to see which one it needs:
 
 | Output | Host | Binary |
 |---|---|---|
 | `amd64` | x86-64 | `ubuntu-sys-audit-linux-amd64` |
 | `arm64` | 64-bit ARM | `ubuntu-sys-audit-linux-arm64` |
 
-Other architectures, including 32-bit `armhf`, are not supported.
+Other architectures, including 32-bit `armhf`, are not supported. The release also has two macOS binaries, which cannot scan: they only [roll up the reports](#roll-up-the-reports-of-many-hosts) you collected.
 
 On amd64:
 
@@ -78,7 +78,7 @@ gh attestation verify ubuntu-sys-audit-linux-amd64 -R guanting112/ubuntu-sys-aud
 gh attestation verify ubuntu-sys-audit-linux-arm64 -R guanting112/ubuntu-sys-audit   # arm64
 ```
 
-Releases from v0.1.4 on also carry the same attestation as `ubuntu-sys-audit.sigstore.json`, one file for both binaries. With it, `gh` does not need a GitHub login, so you can verify on the host itself:
+Releases from v0.1.4 on also carry the same attestation as `ubuntu-sys-audit.sigstore.json`, one file for all of a release's binaries. With it, `gh` does not need a GitHub login, so you can verify on the host itself:
 
 ```sh
 curl -fsSLO https://github.com/guanting112/ubuntu-sys-audit/releases/latest/download/ubuntu-sys-audit.sigstore.json
@@ -119,6 +119,194 @@ Use the exit code to decide what to do next:
 | 3 | Scan incomplete: some items could not be checked, so do not treat the host as clean |
 | 130 | Scan was aborted |
 
+### Roll up the reports of many hosts
+
+The `fleet` subcommand reads the reports you collected and answers for all hosts at once: which need attention, and which share a finding.
+
+```sh
+ubuntu-sys-audit fleet reports/                 # every *.json in the directory
+ubuntu-sys-audit fleet audit-*.json --detail    # with each host's evidence
+```
+
+It runs on the machine the reports were collected to, needs no root, reads only those files and contacts no host and no server. The Linux binary has it, and each release also has `ubuntu-sys-audit-darwin-arm64` and `ubuntu-sys-audit-darwin-amd64` for a Mac. Those two hold only this subcommand.
+
+The output for four test hosts, shortened here:
+
+```
+4 hosts: critical 2, high 35, medium 96, info 108, not checked 4
+
+HOST       UBUNTU  CRITICAL  HIGH  MEDIUM  NOT CHECKED  ACCEPTED  SCANNED
+db-01      20.04          1    16      42            1         0  2026-12-17 13:21
+legacy-01  18.04          1    13      42            1         0  2026-12-17 13:19
+web-02     22.04          0     5       7            1         0  2026-12-17 13:26
+web-01     24.04          0     1       5            1         0  2026-12-17 13:26
+
+Findings, medium and above
+[Critical] cve.pkg.php7.2 (CVE), 1 host
+    php7.2: 14 security notices missing, 40 CVEs: legacy-01
+[High] cve.pkg.nodejs (CVE), 3 hosts
+    nodejs: 1 security notice missing, 1 CVE: db-01, web-02
+    nodejs: 6 security notices missing, 18 CVEs: legacy-01
+[High] system.os.eol (System), 2 hosts
+    Ubuntu 18.04 is past standard support and ESM is not enabled: legacy-01
+    Ubuntu 20.04 is past standard support and ESM is not enabled: db-01
+...
+[Medium] ssh.password_auth (SSH), 4 hosts
+    SSH allows password login: db-01, legacy-01, web-01, web-02
+...
+108 findings below medium not listed: --min-severity info lists them.
+```
+
+The table lists the hosts with the most urgent first. Below it, each finding appears once, with the hosts that have it. Notes point out what could mislead you: a report older than `--max-age`, a scan that did not run as root, two reports with the same hostname, or reports written by different versions.
+
+The exit code covers all hosts together:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | Nothing to act on |
+| 1 | Medium findings |
+| 2 | Critical or high findings |
+| 3 | A report could not be read, or a host was not fully checked |
+| 64 | Wrong usage, or an accept list that could not be read |
+
+`--json` writes the roll-up as JSON, with `"kind": "fleet"` to tell it from a host's report.
+
+#### Accept what you have decided to live with
+
+Some findings are known and intended, such as an account that must have a login shell. An accept list takes them out of the list and the exit code, and keeps them visible in a section of their own with your reason:
+
+```json
+{
+  "accept": [
+    {
+      "id": "ssh.password_auth",
+      "severity": "medium",
+      "hosts": ["web-*"],
+      "reason": "The support vendor logs in with a password, from the VPN only",
+      "until": "2027-06-30"
+    },
+    {
+      "id": "network.forwarding",
+      "severity": "medium",
+      "evidence": ["net.ipv4.ip_forward = 1"],
+      "reason": "These hosts route for the container network"
+    }
+  ]
+}
+```
+
+```sh
+ubuntu-sys-audit fleet reports/ --accept accept.json
+```
+
+The two rules above took six findings off the list:
+
+```
+Accepted, not counted above
+  - [Medium] network.forwarding on db-01: These hosts route for the container network
+  - [Medium] network.forwarding on legacy-01: These hosts route for the container network
+  - [Medium] network.forwarding on web-01: These hosts route for the container network
+  - [Medium] network.forwarding on web-02: These hosts route for the container network
+  - [Medium] ssh.password_auth on web-01: The support vendor logs in with a password, from the VPN
+    only (until 2027-06-30)
+  - [Medium] ssh.password_auth on web-02: The support vendor logs in with a password, from the VPN
+    only (until 2027-06-30)
+```
+
+| Field | Meaning |
+| --- | --- |
+| `id` | The finding's ID. `*` stands for any text, as in `cve.pkg.*` |
+| `severity` | The level the finding has now: `critical`, `high`, `medium`, `info` or `skipped`. The rule does not match the finding at another level |
+| `hosts` | Hostname patterns, with `*`. Left out, the rule is for every host |
+| `evidence` | Text that an evidence line must contain to be covered. `"*"` covers any line |
+| `reason` | Why this is acceptable. Required, and shown in the roll-up |
+| `until` | The last day the rule applies, as `YYYY-MM-DD`. Left out, it does not expire |
+
+A rule is narrow on purpose, so that it cannot hide something new:
+
+- A finding is accepted only when rules cover **every** evidence line. When a list such as the listening ports gains a line no rule covers, the whole finding is listed again, a note names the line, and `--detail` marks each such line with `! not covered by the accept list`.
+- A rule without `evidence` accepts only a finding that has no evidence lines.
+- A finding that gets worse no longer matches its rule's `severity` and comes back.
+- An expired rule and, when nothing is filtered, a rule that matched nothing are pointed out in the notes.
+- A field the tool does not know is an error, so a misspelled `hosts` cannot turn a rule for one host into a rule for all.
+
+Evidence lines can hold a PID or an age. Write the part that stays the same, such as `tcp 0.0.0.0:8080` instead of the whole line.
+
+The list is applied where you run `fleet` and never on a host. A host's report always lists everything, and someone who takes over a host cannot add to the list.
+
+#### See what changed since the last scan
+
+Keep the earlier reports and pass them with `--baseline`. Each host is compared with its newest earlier report:
+
+```sh
+ubuntu-sys-audit fleet reports/2026-12-17/ --baseline reports/2026-12-10/
+```
+
+Here `web-01` gained an account and a listening port since the earlier scan:
+
+```
+Changes since the earlier reports
+  db-01, against 2026-12-10 10:20 (reports/2026-12-10/db-01.json)
+    + [Info] network.listeners: udp 0.0.0.0:* uid=101 systemd-timesyn exe=/usr/lib/systemd/systemd-timesyncd
+  legacy-01: no change, against 2026-12-10 10:19 (reports/2026-12-10/legacy-01.json)
+  web-01, against 2026-12-10 10:26 (reports/2026-12-10/web-01.json)
+    + [Info] accounts.summary: deploy2 uid=1001 shell=/bin/bash password locked
+    + [Info] network.listeners: tcp 0.0.0.0:8088 uid=0 python3 exe=/usr/bin/python3.12
+    + [Info] stack.inventory: Python 3.12.3 Ubuntu package python3.12, running, listening on 0.0.0.0:8088, judged by Ubuntu's security updates, not upstream dates
+    - [Info] stack.inventory: Python 3.12.3 Ubuntu package python3.12, running, judged by Ubuntu's security updates, not upstream dates
+  web-02: no change, against 2026-12-10 10:26 (reports/2026-12-10/web-02.json)
+```
+
+A `+` line is new and a `-` line is gone. The comparison is by evidence line, without the parts that differ from scan to scan, such as PIDs, so a restarted service is not a change, and a new account, authorized key, listening port, SUID file or cron entry is. In the list of findings, `new` and `changed` mark the hosts where a finding appeared or its lines changed.
+
+- Changes do not affect the exit code. A new finding that matters counts by its own severity.
+- A finding is not reported as gone when the check behind it did not finish this time. The roll-up says how many items it could not compare.
+- Checks whose evidence is a count, a log excerpt or downloaded data, such as failed logins and the CVE checks, are compared only by whether the finding is there and at what level.
+- A UDP port the kernel picked is compared without its number, because a program that sends without connecting gets a new one each time. A program that holds such a socket only now and then, as a time sync client does while it waits for an answer, can still show as a change.
+- Reports written by v0.1.18 and earlier have no keys to compare by. With one of those, a host is compared finding by finding, and the roll-up says so.
+- A host that has an earlier report and none now is named in the notes.
+
+#### Ask every host about a CVE
+
+```sh
+ubuntu-sys-audit fleet reports/ --cve CVE-2025-32462
+```
+
+Shortened:
+
+```
+4 hosts: critical 0, high 2, medium 0, info 0, not checked 0
+Only findings for CVE-2025-32462 are counted and listed.
+
+HOST       UBUNTU  CRITICAL  HIGH  MEDIUM  NOT CHECKED  ACCEPTED  SCANNED
+db-01      20.04          0     1       0            0         0  2026-12-17 13:21
+legacy-01  18.04          0     1       0            0         0  2026-12-17 13:19
+web-01     24.04          0     0       0            0         0  2026-12-17 13:26
+web-02     22.04          0     0       0            0         0  2026-12-17 13:26
+...
+Findings, info and above
+[High] cve.pkg.sudo (CVE), 2 hosts
+    sudo: 2 security notices missing, 2 CVEs: db-01, legacy-01
+```
+
+This lists the hosts whose report names the CVE, and the hosts that cannot answer: a report written by v0.1.18 or earlier, which records no CVE IDs, or a scan whose CVE check did not finish. With one of those, the exit code is 3, unless a critical or high finding already makes it 2.
+
+A host whose kernel could not be checked, as in a container or with a kernel Ubuntu does not ship, also counts as unable to answer, since the CVE may be in the kernel. If that is how the host is meant to run, accept `cve.kernel` at severity `skipped` for it.
+
+A scan lists a CVE only once Ubuntu has released a fix, so a host that is not listed either has the fix or is affected by a CVE with no fix yet. For those, run [`--cve` on each host](#check-a-specific-cve) and roll up those reports instead. They answer for exactly the CVEs you asked about, including "not affected".
+
+#### What a report holds for scripts
+
+Reports are JSON. These fields are meant for other tools, so they do not have to read titles:
+
+| Field | Meaning |
+| --- | --- |
+| `schema_version` | `1`. It rises when a field changes meaning. `fleet` refuses a report with a higher number than it knows. Reports from v0.1.18 and earlier have none |
+| `findings[].id` | What was found, such as `ssh.root_login`. An ID can occur more than once in a report |
+| `findings[].check` | The check that produced the finding, as listed in `checks` |
+| `findings[].cves` | The CVE IDs the finding is about |
+| `findings[].keys` | The evidence lines without what differs between two scans of an unchanged host. Left out for findings that are compared as a whole |
+
 ### Check a specific CVE
 
 When a CVE is announced, ask each host about it directly:
@@ -147,6 +335,19 @@ The normal scan does not list unfixed CVEs, because every host has hundreds of t
 | `--fs-timeout TIME` | Time limit for the full filesystem scan (default `5m`) |
 | `--no-netlink` | Do not read BPF filters, which keeps the kernel from loading `af_packet_diag` |
 | `--version` | Show the version |
+
+Options of `ubuntu-sys-audit fleet`, which may come before or after the reports:
+
+| Option | Description |
+| --- | --- |
+| `--json` | Write the roll-up as JSON |
+| `--detail` | Under each finding, list every host's evidence and remediation |
+| `--min-severity LV` | List only findings at this level and above: `critical`, `high`, `medium`, `info` (default `medium`, or `info` with `--cve`). Items that could not be checked are always listed |
+| `--cve LIST` | Only findings about these CVEs, separated by commas. Hosts whose report cannot answer are named |
+| `--id PATTERN` | Only findings whose ID matches, such as `ssh.root_login` or `'cve.pkg.*'` |
+| `--accept FILE` | Apply an [accept list](#accept-what-you-have-decided-to-live-with) |
+| `--baseline PATH` | Earlier reports, as a file or a directory, to [compare with](#see-what-changed-since-the-last-scan). May be given more than once |
+| `--max-age DAYS` | Point out reports older than this (default `7`, `0` turns it off) |
 
 ### TUI keys
 
@@ -207,6 +408,8 @@ To see the certificate a scanner such as Censys gets, the tool makes a TLS hands
 - **Webshell detection is signature based.** It catches common samples, not customized or obfuscated ones.
 - **Firewall rules are not evaluated.** The tool reads ufw's default policy and IPv6 setting, but does not run `iptables` or `nft` and cannot see cloud security groups, so "bound to a non-loopback address" does not necessarily mean reachable from outside.
 - **Livepatch is not taken into account.** Kernel results compare versions, so CVEs already fixed by Livepatch may still be listed.
+- **A roll-up knows a host only by its report.** `fleet` takes the hostname, the scan time and every finding from the report file. Someone who controls a host controls its report, so a compromised host can report itself clean or under another name, and an accept rule for certain hosts is only as narrow as those names can be trusted. Two reports with one hostname are kept apart and pointed out, never merged. A host whose report is missing is noticed only when `--baseline` holds an earlier one.
+- **Comparing scans shows what the report lists, not everything that changed.** `--baseline` compares evidence lines. Checks whose evidence is a count, a log excerpt or downloaded data are compared only by whether the finding is there and at what level, and a change inside a file the tool only hashes or lists is not seen.
 - **Detection is tested with planted samples.** `make e2e` plants fake backdoors in a container for each Ubuntu release. It does not exercise real rootkits.
 
 ## Hosts without internet access
@@ -234,6 +437,22 @@ Run the binary with sudo, as shown in [Quick start](#quick-start). It compares i
 ### Is this host affected by a specific CVE?
 
 Run it with `--cve CVE-ID`. The answer covers CVEs Ubuntu has not fixed yet, which the normal scan leaves out. See [Check a specific CVE](#check-a-specific-cve).
+
+### How do I see the results of all my servers at once?
+
+Collect a JSON report from each host, then run `ubuntu-sys-audit fleet` on the directory. It lists the hosts by what needs attention and each finding with the hosts that have it. See [Roll up the reports of many hosts](#roll-up-the-reports-of-many-hosts).
+
+### Which of my servers are affected by a CVE?
+
+For a CVE Ubuntu has fixed, `ubuntu-sys-audit fleet reports/ --cve CVE-ID` answers from the scans you already have. For one with no fix released yet, run `--cve CVE-ID` on each host first and roll up those reports. See [Ask every host about a CVE](#ask-every-host-about-a-cve).
+
+### How do I silence a finding I have already reviewed?
+
+Not on the host: a report always lists everything. Write an accept list and pass it to `fleet --accept`. The finding stops counting, stays listed apart with your reason, and comes back when it gets worse or gains evidence the rule does not cover. See [Accept what you have decided to live with](#accept-what-you-have-decided-to-live-with).
+
+### How do I notice a new account, SSH key or open port on a server?
+
+Keep the previous reports and pass them with `fleet --baseline`. See [See what changed since the last scan](#see-what-changed-since-the-last-scan).
 
 ### Does it check Caddy built with xcaddy?
 
@@ -288,13 +507,13 @@ make fuzz    # Fuzz the parsers of host content, all at once, 60s each (FUZZTIME
 make e2e     # Boot a container per Ubuntu release, plant fake backdoors and verify detection
 ```
 
-The code only compiles for Linux. When developing on macOS, set `GOOS` to `linux` in your editor and add `GOOS=linux` to `go build` and `go vet`.
+The scan only compiles for Linux. When developing on macOS, set `GOOS` to `linux` in your editor and add `GOOS=linux` to `go build` and `go vet`. Without it, Go builds only the `fleet` subcommand.
 
 `test/e2e/plant.sh` creates a UID 0 account and SUID shells. Run it only inside the test container; the script refuses to run anywhere else.
 
 ## Releasing
 
-Refresh the built-in end of life dates with `go run ./internal/eol/gen`. Move the entries under `Unreleased` in CHANGELOG.md to a heading for the new version, such as `## [0.1.18] - 2026-11-05`, and commit both. Then push a tag starting with `v`. GitHub Actions builds both architectures and creates a release with that section as its notes. Without a section for the version, the release fails before anything is built:
+Refresh the built-in end of life dates with `go run ./internal/eol/gen`. Move the entries under `Unreleased` in CHANGELOG.md to a heading for the new version, such as `## [0.1.18] - 2026-11-05`, and commit both. Then push a tag starting with `v`. GitHub Actions builds the Linux and macOS binaries for both architectures and creates a release with that section as its notes. Without a section for the version, the release fails before anything is built:
 
 ```sh
 git tag v0.1.0 && git push origin v0.1.0

@@ -35,21 +35,21 @@
 - **CVE 結果會考慮 backport。** 已安裝套件與執行中 kernel 會比對 Canonical 的 Ubuntu 安全公告（USN）OVAL 資料，包含只有 ESM 才有的修補。已修補的 `nginx 1.18.0` 不會只因為版本號就被回報。
 - **唯讀。** 除非你要求，否則不寫入任何檔案，也不會執行主機上的任何程式，所以被換掉的 `ps` 或 `ss` 無法提供假結果給它。
 - **不用安裝。** amd64 和 arm64 各一個靜態執行檔，沒有 agent，也沒有常駐程式。
-- **適合批次掃描。** 透過 SSH 收集 JSON 報告，再依結束代碼決定下一步。
+- **適合批次掃描。** 透過 SSH 收集 JSON 報告，再依結束代碼決定下一步。`fleet` 子指令會把報告彙整起來：哪些主機要處理、哪些主機有同一個問題、和上次掃描相比多了什麼，以及哪些主機還沒有某個 CVE 的修補。
 - **可離線使用。** 指定本機的 OVAL 檔就能比對 CVE。
 - **對生產環境溫和。** 以低 CPU 優先權與 idle I/O 執行，最多使用 2 個 CPU。
 - **發布來源可驗證。** 執行檔由 GitHub Actions 編譯，並附上 build provenance attestation。
 
 ## 快速開始
 
-每個 Release 都有兩個執行檔。在主機上執行 `dpkg --print-architecture`，就知道該用哪一個：
+每個 Release 都有兩個用來掃描的執行檔。在主機上執行 `dpkg --print-architecture`，就知道該用哪一個：
 
 | 輸出 | 主機 | 執行檔 |
 |---|---|---|
 | `amd64` | x86-64 | `ubuntu-sys-audit-linux-amd64` |
 | `arm64` | 64 位元 ARM | `ubuntu-sys-audit-linux-arm64` |
 
-不支援其他架構，包括 32 位元的 `armhf`。
+不支援其他架構，包括 32 位元的 `armhf`。Release 另外有兩個 macOS 執行檔，它們不能掃描，只能[彙整收集回來的報告](#彙整多台主機的報告)。
 
 amd64 主機：
 
@@ -78,7 +78,7 @@ gh attestation verify ubuntu-sys-audit-linux-amd64 -R guanting112/ubuntu-sys-aud
 gh attestation verify ubuntu-sys-audit-linux-arm64 -R guanting112/ubuntu-sys-audit   # arm64
 ```
 
-從 v0.1.4 起，每個 Release 也附有同一份 attestation：`ubuntu-sys-audit.sigstore.json`，兩種架構共用一個檔案。有了它，`gh` 不必登入 GitHub，可以直接在主機上驗證：
+從 v0.1.4 起，每個 Release 也附有同一份 attestation：`ubuntu-sys-audit.sigstore.json`，同一個 Release 的所有執行檔共用一個檔案。有了它，`gh` 不必登入 GitHub，可以直接在主機上驗證：
 
 ```sh
 curl -fsSLO https://github.com/guanting112/ubuntu-sys-audit/releases/latest/download/ubuntu-sys-audit.sigstore.json
@@ -119,6 +119,194 @@ scp "$h:audit.json" "audit-$h.json"
 | 3 | 掃描不完整：有項目未能檢查，不要當成主機沒問題 |
 | 130 | 掃描被中止 |
 
+### 彙整多台主機的報告
+
+`fleet` 子指令會讀取收集回來的報告，一次回答所有主機的狀況：哪些主機要處理，哪些主機有同一個問題。
+
+```sh
+ubuntu-sys-audit fleet reports/                 # 目錄裡所有的 *.json
+ubuntu-sys-audit fleet audit-*.json --detail    # 連同每台主機的證據
+```
+
+它在收集報告的那台電腦上執行，不需要 root，只讀取這些檔案，不會連線到任何主機或伺服器。Linux 執行檔本身就有這個子指令；每個 Release 另外附有給 Mac 用的 `ubuntu-sys-audit-darwin-arm64` 和 `ubuntu-sys-audit-darwin-amd64`，這兩個檔案只有這個子指令。
+
+以下是四台測試主機的輸出（有刪節）：
+
+```
+4 hosts: critical 2, high 35, medium 96, info 108, not checked 4
+
+HOST       UBUNTU  CRITICAL  HIGH  MEDIUM  NOT CHECKED  ACCEPTED  SCANNED
+db-01      20.04          1    16      42            1         0  2026-12-17 13:21
+legacy-01  18.04          1    13      42            1         0  2026-12-17 13:19
+web-02     22.04          0     5       7            1         0  2026-12-17 13:26
+web-01     24.04          0     1       5            1         0  2026-12-17 13:26
+
+Findings, medium and above
+[Critical] cve.pkg.php7.2 (CVE), 1 host
+    php7.2: 14 security notices missing, 40 CVEs: legacy-01
+[High] cve.pkg.nodejs (CVE), 3 hosts
+    nodejs: 1 security notice missing, 1 CVE: db-01, web-02
+    nodejs: 6 security notices missing, 18 CVEs: legacy-01
+[High] system.os.eol (System), 2 hosts
+    Ubuntu 18.04 is past standard support and ESM is not enabled: legacy-01
+    Ubuntu 20.04 is past standard support and ESM is not enabled: db-01
+...
+[Medium] ssh.password_auth (SSH), 4 hosts
+    SSH allows password login: db-01, legacy-01, web-01, web-02
+...
+108 findings below medium not listed: --min-severity info lists them.
+```
+
+表格依急迫程度列出主機，最需要處理的排在最前面。表格下方，每個項目只出現一次，並列出有這個項目的主機。Notes 會指出容易讓人誤判的情況：報告超過 `--max-age` 的天數、掃描時不是 root、兩份報告的主機名稱相同，或報告來自不同版本的工具。
+
+結束代碼涵蓋所有主機：
+
+| 代碼 | 意義 |
+| --- | --- |
+| 0 | 沒有待處理項目 |
+| 1 | 有中等級項目 |
+| 2 | 有嚴重或高等級項目 |
+| 3 | 有報告讀不出來，或有主機沒有完整檢查 |
+| 64 | 用法錯誤，或接受清單讀不出來 |
+
+`--json` 會以 JSON 輸出彙整結果，其中的 `"kind": "fleet"` 可以用來和單一主機的報告區分。
+
+#### 接受已經決定不處理的項目
+
+有些項目是已知而且刻意如此的，例如某個帳號必須有登入 shell。接受清單會讓這些項目不再出現在清單裡，也不計入結束代碼，但仍會連同你寫的理由另外列出：
+
+```json
+{
+  "accept": [
+    {
+      "id": "ssh.password_auth",
+      "severity": "medium",
+      "hosts": ["web-*"],
+      "reason": "The support vendor logs in with a password, from the VPN only",
+      "until": "2027-06-30"
+    },
+    {
+      "id": "network.forwarding",
+      "severity": "medium",
+      "evidence": ["net.ipv4.ip_forward = 1"],
+      "reason": "These hosts route for the container network"
+    }
+  ]
+}
+```
+
+```sh
+ubuntu-sys-audit fleet reports/ --accept accept.json
+```
+
+上面兩條規則讓六個項目離開了清單：
+
+```
+Accepted, not counted above
+  - [Medium] network.forwarding on db-01: These hosts route for the container network
+  - [Medium] network.forwarding on legacy-01: These hosts route for the container network
+  - [Medium] network.forwarding on web-01: These hosts route for the container network
+  - [Medium] network.forwarding on web-02: These hosts route for the container network
+  - [Medium] ssh.password_auth on web-01: The support vendor logs in with a password, from the VPN
+    only (until 2027-06-30)
+  - [Medium] ssh.password_auth on web-02: The support vendor logs in with a password, from the VPN
+    only (until 2027-06-30)
+```
+
+| 欄位 | 意義 |
+| --- | --- |
+| `id` | 項目的 ID。`*` 代表任意文字，例如 `cve.pkg.*` |
+| `severity` | 項目目前的等級：`critical`、`high`、`medium`、`info` 或 `skipped`。等級不同時，規則不會套用 |
+| `hosts` | 主機名稱，可以用 `*`。省略時，規則適用於所有主機 |
+| `evidence` | 證據裡必須包含的文字，包含了才算涵蓋那一行。`"*"` 涵蓋任何一行 |
+| `reason` | 為什麼可以接受。必填，會顯示在彙整結果裡 |
+| `until` | 規則適用的最後一天，格式是 `YYYY-MM-DD`。省略時不會過期 |
+
+規則刻意設計得很窄，才不會把新出現的問題一起蓋掉：
+
+- 規則要涵蓋**每一行**證據，項目才算接受。像連接埠清單這類項目，只要多出一行沒有規則涵蓋，整個項目就會重新列出，Notes 會指出是哪一行，`--detail` 也會用 `! not covered by the accept list` 標出這些行。
+- 沒有 `evidence` 的規則，只會接受沒有證據的項目。
+- 項目變嚴重後，就不再符合規則的 `severity`，會重新出現。
+- 規則過期時，Notes 會提醒；沒有加篩選條件時，沒有用到的規則也會提醒。
+- 出現工具不認得的欄位時會直接報錯，所以把 `hosts` 拼錯，不會讓只給一台主機的規則變成適用所有主機。
+
+證據裡可能有 PID 或天數。請只寫不會變的部分，例如寫 `tcp 0.0.0.0:8080`，不要整行照抄。
+
+清單只在執行 `fleet` 的地方套用，不會放到主機上。主機的報告一定會列出全部項目，取得主機控制權的人也無法在清單裡加東西。
+
+#### 和上次掃描比較
+
+把先前的報告留著，用 `--baseline` 指定。每台主機會和它最近一份較早的報告比較：
+
+```sh
+ubuntu-sys-audit fleet reports/2026-12-17/ --baseline reports/2026-12-10/
+```
+
+下面的 `web-01` 在上次掃描之後多了一個帳號和一個連接埠：
+
+```
+Changes since the earlier reports
+  db-01, against 2026-12-10 10:20 (reports/2026-12-10/db-01.json)
+    + [Info] network.listeners: udp 0.0.0.0:* uid=101 systemd-timesyn exe=/usr/lib/systemd/systemd-timesyncd
+  legacy-01: no change, against 2026-12-10 10:19 (reports/2026-12-10/legacy-01.json)
+  web-01, against 2026-12-10 10:26 (reports/2026-12-10/web-01.json)
+    + [Info] accounts.summary: deploy2 uid=1001 shell=/bin/bash password locked
+    + [Info] network.listeners: tcp 0.0.0.0:8088 uid=0 python3 exe=/usr/bin/python3.12
+    + [Info] stack.inventory: Python 3.12.3 Ubuntu package python3.12, running, listening on 0.0.0.0:8088, judged by Ubuntu's security updates, not upstream dates
+    - [Info] stack.inventory: Python 3.12.3 Ubuntu package python3.12, running, judged by Ubuntu's security updates, not upstream dates
+  web-02: no change, against 2026-12-10 10:26 (reports/2026-12-10/web-02.json)
+```
+
+`+` 是新出現的，`-` 是消失的。比較的單位是證據的每一行，並去掉每次掃描都會不同的部分（例如 PID），所以服務重新啟動不算變動，新的帳號、SSH 金鑰、連接埠、SUID 檔案或 cron 項目才算。在項目清單裡，主機名稱後面的 `new` 和 `changed` 表示這個項目在那台主機上是新出現的，或內容有變。
+
+- 差異不影響結束代碼。新出現的項目如果本身是問題，會依它自己的等級計入。
+- 這次沒有完成的檢查，它的項目不會被當成「消失」。彙整結果會說明有幾項無法比較。
+- 證據是數量、log 片段或下載資料的檢查（例如登入失敗紀錄和 CVE 檢查），只會比較該項目在不在、是什麼等級。
+- kernel 自動分配的 UDP 連接埠，比較時不看埠號，因為沒有先連線就送出封包的程式每次都會拿到不同的埠號。只是偶爾才開這種 socket 的程式（例如校時服務等待回應的那段時間），仍然可能被列為變動。
+- v0.1.18 以前的報告沒有可供逐行比較的資料。遇到這種報告時，只能以整個項目為單位比較，彙整結果也會註明。
+- 先前有報告、這次沒有的主機，會列在 Notes 裡。
+
+#### 查詢所有主機是否受某個 CVE 影響
+
+```sh
+ubuntu-sys-audit fleet reports/ --cve CVE-2025-32462
+```
+
+輸出（有刪節）：
+
+```
+4 hosts: critical 0, high 2, medium 0, info 0, not checked 0
+Only findings for CVE-2025-32462 are counted and listed.
+
+HOST       UBUNTU  CRITICAL  HIGH  MEDIUM  NOT CHECKED  ACCEPTED  SCANNED
+db-01      20.04          0     1       0            0         0  2026-12-17 13:21
+legacy-01  18.04          0     1       0            0         0  2026-12-17 13:19
+web-01     24.04          0     0       0            0         0  2026-12-17 13:26
+web-02     22.04          0     0       0            0         0  2026-12-17 13:26
+...
+Findings, info and above
+[High] cve.pkg.sudo (CVE), 2 hosts
+    sudo: 2 security notices missing, 2 CVEs: db-01, legacy-01
+```
+
+這會列出報告裡提到這個 CVE 的主機，也會列出無法回答的主機：報告來自 v0.1.18 以前的版本（沒有記錄 CVE ID），或掃描時 CVE 檢查沒有完成。只要有這樣的主機，結束代碼就是 3；已經有嚴重或高等級項目時，仍然是 2。
+
+kernel 沒辦法檢查的主機（例如容器，或使用 Ubuntu 沒有提供的 kernel），也算無法回答，因為這個 CVE 可能在 kernel 裡。如果主機本來就是這樣運作，可以針對它接受等級為 `skipped` 的 `cve.kernel`。
+
+掃描只會列出 Ubuntu 已經釋出修補的 CVE，所以沒被列出的主機可能是已經修補，也可能是受到還沒有修補的 CVE 影響。遇到這種 CVE，請改在每台主機上[執行 `--cve`](#查詢特定-cve)，再彙整那些報告。那些報告只回答你問的 CVE，連「不受影響」也會明確回答。
+
+#### 報告裡給程式讀的欄位
+
+報告是 JSON。以下欄位是給其他工具用的，這樣就不必解析標題文字：
+
+| 欄位 | 意義 |
+| --- | --- |
+| `schema_version` | `1`。欄位的意義改變時會加一。`fleet` 遇到數字比自己認得的還大的報告會拒絕讀取。v0.1.18 以前的報告沒有這個欄位 |
+| `findings[].id` | 發現了什麼，例如 `ssh.root_login`。同一個 ID 在一份報告裡可能出現不只一次 |
+| `findings[].check` | 產生這個項目的檢查，對應 `checks` 裡列出的 ID |
+| `findings[].cves` | 這個項目涉及的 CVE ID |
+| `findings[].keys` | 證據的每一行，去掉在主機沒有變動時兩次掃描仍會不同的部分。只以整個項目比較的項目沒有這個欄位 |
+
 ### 查詢特定 CVE
 
 新的 CVE 公開時，可以直接問每台主機：
@@ -147,6 +335,19 @@ sudo ./ubuntu-sys-audit-linux-amd64 --cve CVE-2026-98432,CVE-2024-6387
 | `--fs-timeout TIME` | 全機檔案掃描的時間上限（預設 `5m`） |
 | `--no-netlink` | 不讀取 BPF 過濾器，避免 kernel 載入 `af_packet_diag` |
 | `--version` | 顯示版本 |
+
+`ubuntu-sys-audit fleet` 的選項，可以放在報告前面或後面：
+
+| 選項 | 說明 |
+| --- | --- |
+| `--json` | 以 JSON 輸出彙整結果 |
+| `--detail` | 在每個項目底下列出各主機的證據與處理方式 |
+| `--min-severity LV` | 只列出此等級以上：`critical`、`high`、`medium`、`info`（預設 `medium`，搭配 `--cve` 時為 `info`）。未能檢查的項目一律會列出 |
+| `--cve LIST` | 只列出和這些 CVE 有關的項目（以逗號分隔），並指出哪些主機的報告無法回答 |
+| `--id PATTERN` | 只列出 ID 符合的項目，例如 `ssh.root_login` 或 `'cve.pkg.*'` |
+| `--accept FILE` | 套用[接受清單](#接受已經決定不處理的項目) |
+| `--baseline PATH` | 先前的報告（檔案或目錄），用來[比較差異](#和上次掃描比較)。可以指定多次 |
+| `--max-age DAYS` | 報告超過這個天數就提醒（預設 `7`，`0` 表示不提醒） |
 
 ### TUI 按鍵
 
@@ -207,6 +408,8 @@ sudo ./ubuntu-sys-audit-linux-amd64 --cve CVE-2026-98432,CVE-2024-6387
 - **webshell 檢查是特徵比對。** 能抓到常見樣本，抓不到客製或混淆過的版本。
 - **不會判斷防火牆規則。** 工具會讀 ufw 的預設策略與 IPv6 設定，但不會執行 `iptables` 或 `nft`，也看不到雲端安全群組，所以「綁定在非 loopback」不等於真的對外開放。
 - **Livepatch 不會納入判斷。** kernel 項目比對的是版本，已由 Livepatch 修補的 CVE 仍可能列出。
+- **彙整時只能從報告認識主機。** `fleet` 的主機名稱、掃描時間和每個項目都來自報告檔。控制主機的人也控制它的報告，所以被入侵的主機可以把自己報成沒問題，或冒用別台的名稱；接受清單裡限定主機的規則，也只在主機名稱可信時才算數。兩份報告的主機名稱相同時會分開列出並提醒，不會合併。少了某台主機的報告時，只有 `--baseline` 裡有它先前的報告才會發現。
+- **比較掃描結果時，看到的是報告列出的內容，不是所有變動。** `--baseline` 比的是證據。證據是數量、log 片段或下載資料的檢查，只會比較該項目在不在、是什麼等級；工具只算雜湊或只列出名稱的檔案，內容變了也看不出來。
 - **偵測是用植入的樣本測試的。** `make e2e` 會在每個 Ubuntu 版本的容器裡植入假後門，沒有用真實的 rootkit 測試。
 
 ## 無法對外連線的主機
@@ -234,6 +437,22 @@ sudo ./ubuntu-sys-audit-linux-amd64 --offline --oval-file com.ubuntu.jammy.cve.o
 ### 怎麼知道這台主機是否受某個 CVE 影響？
 
 加上 `--cve CVE-ID` 執行。結果也涵蓋 Ubuntu 還沒修補的 CVE，這部分一般掃描不會列出。見[查詢特定 CVE](#查詢特定-cve)。
+
+### 怎麼一次看所有主機的結果？
+
+先從每台主機收集 JSON 報告，再對那個目錄執行 `ubuntu-sys-audit fleet`。它會依照需要處理的程度列出主機，並列出每個項目出現在哪些主機上。見[彙整多台主機的報告](#彙整多台主機的報告)。
+
+### 怎麼知道哪些主機受某個 CVE 影響？
+
+Ubuntu 已經釋出修補的 CVE，用 `ubuntu-sys-audit fleet reports/ --cve CVE-ID` 就能從現有的掃描報告回答。還沒有修補的 CVE，要先在每台主機上執行 `--cve CVE-ID`，再彙整那些報告。見[查詢所有主機是否受某個 CVE 影響](#查詢所有主機是否受某個-cve-影響)。
+
+### 已經確認過的項目，怎麼讓它不要一直出現？
+
+不是在主機上設定：報告一定會列出全部項目。請寫一份接受清單，交給 `fleet --accept`。那個項目就不再計入，但仍會連同你寫的理由另外列出；之後如果變嚴重，或多了規則沒涵蓋的證據，就會重新出現。見[接受已經決定不處理的項目](#接受已經決定不處理的項目)。
+
+### 主機上多了帳號、SSH 金鑰或連接埠，怎麼發現？
+
+把先前的報告留著，用 `fleet --baseline` 指定。見[和上次掃描比較](#和上次掃描比較)。
 
 ### 會檢查用 xcaddy 編譯的 Caddy 嗎？
 
@@ -288,13 +507,13 @@ make fuzz    # 同時 fuzz 所有解析主機內容的函式，每個 60 秒（F
 make e2e     # 每個 Ubuntu 版本都開容器、植入假後門並驗證偵測結果
 ```
 
-程式只能在 Linux 上編譯，在 macOS 開發時請把編輯器的 `GOOS` 設為 `linux`，`go build` 與 `go vet` 也要加上 `GOOS=linux`。
+掃描的部分只能在 Linux 上編譯，在 macOS 開發時請把編輯器的 `GOOS` 設為 `linux`，`go build` 與 `go vet` 也要加上 `GOOS=linux`。不加的話，Go 只會編譯 `fleet` 子指令。
 
 `test/e2e/plant.sh` 會建立 UID 0 帳號與 SUID shell，只能在測試容器內執行，腳本也會拒絕在其他環境執行。
 
 ## 發布
 
-先用 `go run ./internal/eol/gen` 更新內建的 EOL 日期，再把 CHANGELOG.md 裡 `Unreleased` 底下的項目移到新版本的標題下，例如 `## [0.1.18] - 2026-11-05`，然後一起 commit。接著推送 `v` 開頭的 tag，GitHub Actions 就會編譯兩種架構並建立 Release，以那一段作為發佈說明。CHANGELOG 沒有這個版本的話，流程會在編譯前就失敗：
+先用 `go run ./internal/eol/gen` 更新內建的 EOL 日期，再把 CHANGELOG.md 裡 `Unreleased` 底下的項目移到新版本的標題下，例如 `## [0.1.18] - 2026-11-05`，然後一起 commit。接著推送 `v` 開頭的 tag，GitHub Actions 就會編譯 Linux 與 macOS 各兩種架構的執行檔並建立 Release，以那一段作為發佈說明。CHANGELOG 沒有這個版本的話，流程會在編譯前就失敗：
 
 ```sh
 git tag v0.1.0 && git push origin v0.1.0

@@ -4,6 +4,20 @@ Notable changes in each release. The release workflow publishes a version's sect
 
 ## [Unreleased]
 
+### Fixed
+
+- A self-compiled nginx in the range of nginx.org advisories was reported as Info, because nginx.org no longer states a severity on its advisories page. An advisory without a severity now rates the affected version High.
+- The masking of credentials took a name ending in `bypass` for a password, so the CPU check showed `spec_store_bypass: ***` instead of the kernel's `Vulnerable`. Such names are no longer masked.
+
+### Added
+
+- `ubuntu-sys-audit fleet REPORT...` rolls up the JSON reports of many hosts on the machine they were collected to: one table of hosts, then each finding with the hosts that have it. It reads only the report files.
+  - `--accept FILE` applies a list of findings you have decided to live with. They stop counting and are listed apart. A rule accepts a finding at one severity and only when it covers every evidence line, so a finding that grows or gets worse comes back.
+  - `--baseline PATH` compares each host with its earlier report and lists what is new and what went away, such as an account, an authorized key or a listening port.
+  - `--cve LIST` lists the hosts that lack the fix for a CVE and names the hosts whose report cannot answer.
+- JSON reports carry `schema_version`, and each finding carries `check` (the check that produced it), `cves` (the CVE IDs it is about) and `keys` (its evidence without what differs from scan to scan), so scripts no longer need to read titles.
+- Releases include macOS binaries, `ubuntu-sys-audit-darwin-arm64` and `-amd64`. They hold only the `fleet` subcommand: scanning needs the Linux binary on the host.
+
 ## [0.1.18] - 2026-11-05
 
 ### Fixed
