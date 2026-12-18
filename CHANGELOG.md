@@ -18,6 +18,10 @@ Notable changes in each release. The release workflow publishes a version's sect
 - JSON reports carry `schema_version`, and each finding carries `check` (the check that produced it), `cves` (the CVE IDs it is about) and `keys` (its evidence without what differs from scan to scan), so scripts no longer need to read titles.
 - Releases include macOS binaries, `ubuntu-sys-audit-darwin-arm64` and `-amd64`. They hold only the `fleet` subcommand: scanning needs the Linux binary on the host.
 
+### Changed
+
+- Building requires Go 1.27.5.
+
 ## [0.1.18] - 2026-11-05
 
 ### Fixed
