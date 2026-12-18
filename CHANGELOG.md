@@ -15,6 +15,7 @@ Notable changes in each release. The release workflow publishes a version's sect
   - `--accept FILE` applies a list of findings you have decided to live with. They stop counting and are listed apart. A rule accepts a finding at one severity and only when it covers every evidence line, so a finding that grows or gets worse comes back.
   - `--baseline PATH` compares each host with its earlier report and lists what is new and what went away, such as an account, an authorized key or a listening port.
   - `--cve LIST` lists the hosts that lack the fix for a CVE and names the hosts whose report cannot answer.
+- The kernel TLS module (kTLS) is checked, as `network.ktls`. A `tls` module that is loaded, or that nothing stops from loading, is High while the running kernel lacks Ubuntu's fix for Dirty Wrap (CVE-2026-145930), Medium when the scan cannot tell, and Info once the fix runs. An `install tls /bin/false` rule with the module unloaded passes. A `blacklist` line alone does not, because it does not stop a load by name.
 - JSON reports carry `schema_version`, and each finding carries `check` (the check that produced it), `cves` (the CVE IDs it is about) and `keys` (its evidence without what differs from scan to scan), so scripts no longer need to read titles.
 - Releases include macOS binaries, `ubuntu-sys-audit-darwin-arm64` and `-amd64`. They hold only the `fleet` subcommand: scanning needs the Linux binary on the host.
 

@@ -172,6 +172,30 @@ func TestKernelEvaluatesOnlyRunningFlavour(t *testing.T) {
 	}
 }
 
+func TestKernelFix(t *testing.T) {
+	f := parseSample(t)
+	for _, tc := range []struct {
+		cve, release string
+		want         KernelFix
+	}{
+		{"CVE-2025-0001", "5.15.0-25-generic", KernelFixMissing},
+		{"CVE-2025-0001", "5.15.0-27-generic", KernelFixRunning},
+		{"CVE-2025-0001", "5.15.0-1004-aws", KernelFixMissing},
+		{"CVE-2025-0001", "5.15.0-1006-aws", KernelFixRunning},
+		// The generic kernel's fixed version says nothing about another flavour.
+		{"CVE-2025-0001", "6.8.0-1-orbstack", KernelFixNone},
+		{"CVE-2025-0001", "5.15.0-1006-azure", KernelFixNone},
+		// A CVE fixed in a package is not a kernel fix.
+		{"CVE-2024-0002", "5.15.0-27-generic", KernelFixNone},
+		{"CVE-2026-9999", "5.15.0-27-generic", KernelFixNone},
+		{"CVE-2025-0001", "not a kernel release", KernelFixNone},
+	} {
+		if got := f.KernelFix(tc.cve, tc.release); got != tc.want {
+			t.Errorf("KernelFix(%s, %s) = %d, want %d", tc.cve, tc.release, got, tc.want)
+		}
+	}
+}
+
 func TestProOnlyFixIsFlagged(t *testing.T) {
 	h := hitByUSN(parseSample(t).Evaluate(map[string][]string{"libjs-jquery-ui": {"1.13.0-1"}}, "x"), "USN-3000-1")
 	if h == nil || !h.Packages[0].RequiresPro() {

@@ -191,7 +191,7 @@ func checkCVE(c *Context) []model.Finding {
 	if len(pkgs) == 0 {
 		return []model.Finding{skipped("cve.usn", cat, title, "The dpkg database lists no installed packages, so there was nothing to compare.")}
 	}
-	feed, err := loadFeed(c)
+	feed, err := c.USNFeed()
 	if err != nil {
 		f := skipped("cve.usn", cat, title, "Cannot get OVAL data: "+err.Error())
 		f.Remediation = "Confirm the host can reach security-metadata.canonical.com, use --proxy, or download the file and pass it with --oval-file."

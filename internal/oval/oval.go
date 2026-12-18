@@ -115,6 +115,90 @@ func (f *Feed) KernelRecognized(release string) bool {
 	return false
 }
 
+// KernelFix is what the USN data says about one CVE and the running kernel.
+type KernelFix int
+
+const (
+	// KernelFixNone means no USN fixes the CVE in this kind of kernel.
+	KernelFixNone KernelFix = iota
+	// KernelFixMissing means a fix is released and the running kernel is older.
+	KernelFixMissing
+	// KernelFixRunning means the running kernel is at or past the fixed version.
+	KernelFixRunning
+)
+
+// KernelFix reports whether a USN fixes the CVE in the running kernel's flavour
+// and whether the running kernel has that fix. A USN for another flavour says
+// nothing about this one. A kernel series that started after the fix has no USN
+// either, so KernelFixNone alone does not prove the kernel is vulnerable.
+func (f *Feed) KernelFix(cve, release string) KernelFix {
+	e := &evaluator{feed: f, release: release, patCache: map[string]bool{}}
+	e.evr, e.evrOK = f.kernelEVR(release)
+	if !e.evrOK {
+		return KernelFixNone
+	}
+	result := KernelFixNone
+	for i := range f.defs {
+		d := &f.defs[i]
+		listed := false
+		for _, c := range d.CVEs {
+			listed = listed || c.ID == cve
+		}
+		if !listed || d.Criteria == nil {
+			continue
+		}
+		switch e.kernelFix(d.Criteria) {
+		case KernelFixMissing:
+			return KernelFixMissing
+		case KernelFixRunning:
+			result = KernelFixRunning
+		}
+	}
+	return result
+}
+
+// kernelFix looks in one definition for the branch of the running flavour: a
+// uname test that matches next to the test of the kernel version.
+func (e *evaluator) kernelFix(c *criteria) KernelFix {
+	result := KernelFixNone
+	flavour := false
+	var versions []*criterionItem
+	for i := range c.Items {
+		item := &c.Items[i]
+		if item.Skip {
+			continue
+		}
+		if item.Sub != nil {
+			switch e.kernelFix(item.Sub) {
+			case KernelFixMissing:
+				return KernelFixMissing
+			case KernelFixRunning:
+				result = KernelFixRunning
+			}
+			continue
+		}
+		t, ok := e.feed.tests[item.TestRef]
+		switch {
+		case !ok:
+		case t.kind == "uname_test":
+			flavour = flavour || e.matchRelease(e.feed.statePat[t.state])
+		case t.kind == "variable_test" && e.feed.stateEVR[t.state] != "":
+			versions = append(versions, item)
+		}
+	}
+	if !flavour {
+		return result
+	}
+	for _, item := range versions {
+		var hits []PkgHit
+		if e.evalKernel(e.feed.tests[item.TestRef], item.Comment, &hits) {
+			return KernelFixMissing
+		}
+		result = KernelFixRunning
+	}
+	return result
+}
+
 // DefinitionCount returns how many USN definitions were loaded.
 func (f *Feed) DefinitionCount() int { return len(f.defs) }
 

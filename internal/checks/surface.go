@@ -43,6 +43,21 @@ func parseCmdlineBlocks(cmdline string, blocked map[string]bool) {
 	}
 }
 
+// modprobeConfigs returns the content of every modprobe configuration file.
+func modprobeConfigs() []string {
+	var out []string
+	for _, dir := range []string{"/etc/modprobe.d", "/run/modprobe.d", "/usr/lib/modprobe.d", "/lib/modprobe.d"} {
+		// modprobe ignores files in these directories without the .conf suffix.
+		files, _ := filepath.Glob(dir + "/*.conf")
+		for _, p := range files {
+			if b, err := fsx.Read(p, 1<<18); err == nil {
+				out = append(out, string(b))
+			}
+		}
+	}
+	return out
+}
+
 // assessRareProtocols sorts the protocols into those active now and those a
 // local user could still activate. procModules is /proc/modules, while modulesDep
 // and modulesBuiltin are the files of the same name for the running kernel.
@@ -108,14 +123,8 @@ func checkRareProtocols(c *Context) []model.Finding {
 		return []model.Finding{skipped(id, cat, title, "Cannot read /proc/modules: "+err.Error())}
 	}
 	blocked := map[string]bool{}
-	for _, dir := range []string{"/etc/modprobe.d", "/run/modprobe.d", "/usr/lib/modprobe.d", "/lib/modprobe.d"} {
-		// modprobe ignores files in these directories without the .conf suffix.
-		files, _ := filepath.Glob(dir + "/*.conf")
-		for _, p := range files {
-			if b, err := fsx.Read(p, 1<<18); err == nil {
-				parseModuleBlocks(string(b), blocked)
-			}
-		}
+	for _, src := range modprobeConfigs() {
+		parseModuleBlocks(src, blocked)
 	}
 	parseCmdlineBlocks(fsx.ProcString("/proc/cmdline"), blocked)
 	kernelDir := filepath.Join("/lib/modules", c.Host.Kernel)

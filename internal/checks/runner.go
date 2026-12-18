@@ -74,6 +74,8 @@ func All() []Check {
 		{"web.caddy", "Caddy version and configuration", model.CatWeb, 2 * time.Minute, checkCaddy},
 		{"web.tls", "Default TLS certificate", model.CatWeb, time.Minute, checkDefaultCert},
 		{"cve.usn", "CVE check (Ubuntu USN)", model.CatCVE, 5 * time.Minute, checkCVE},
+		// After cve.usn, whose security notices it reads.
+		{"network.ktls", "Kernel TLS (kTLS)", model.CatNetwork, 5 * time.Minute, checkKTLS},
 		{"cve.lxd", "LXD version and advisories", model.CatCVE, 2 * time.Minute, checkLXD},
 	}
 }

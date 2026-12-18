@@ -16,6 +16,7 @@ import (
 	"ubuntu-sys-audit/internal/dpkg"
 	"ubuntu-sys-audit/internal/fsx"
 	"ubuntu-sys-audit/internal/model"
+	"ubuntu-sys-audit/internal/oval"
 	"ubuntu-sys-audit/internal/procinfo"
 )
 
@@ -93,6 +94,10 @@ type shared struct {
 
 	groupsOnce sync.Once
 	groups     map[string][]string
+
+	feedOnce sync.Once
+	feed     *oval.Feed
+	feedErr  error
 
 	selfExe string
 }
@@ -231,6 +236,13 @@ func (c *Context) Owned(path string) bool {
 		return false
 	}
 	return o.Owned(path)
+}
+
+// USNFeed returns Ubuntu's security notices for this release. They are read once
+// per scan, by the first check that asks.
+func (c *Context) USNFeed() (*oval.Feed, error) {
+	c.feedOnce.Do(func() { c.feed, c.feedErr = loadFeed(c) })
+	return c.feed, c.feedErr
 }
 
 // Users returns /etc/passwd entries.
