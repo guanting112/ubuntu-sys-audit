@@ -260,6 +260,7 @@ Changes since the earlier reports
 A `+` line is new and a `-` line is gone. The comparison is by evidence line, without the parts that differ from scan to scan, such as PIDs, so a restarted service is not a change, and a new account, authorized key, listening port, SUID file or cron entry is. In the list of findings, `new` and `changed` mark the hosts where a finding appeared or its lines changed.
 
 - Changes do not affect the exit code. A new finding that matters counts by its own severity.
+- When several reports name the same host, as with cloud images that all call themselves `localhost`, each is compared with the earlier report of the same file name. Without one it is not compared, and the list says so.
 - A finding is not reported as gone when the check behind it did not finish this time. The roll-up says how many items it could not compare.
 - Checks whose evidence is a count, a log excerpt or downloaded data, such as failed logins and the CVE checks, are compared only by whether the finding is there and at what level.
 - A UDP port the kernel picked is compared without its number, because a program that sends without connecting gets a new one each time. A program that holds such a socket only now and then, as a time sync client does while it waits for an answer, can still show as a change.

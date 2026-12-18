@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"path/filepath"
 	"sort"
 	"time"
 
@@ -30,7 +31,7 @@ func factsOf(r *model.Report, whole bool) map[fact]factInfo {
 	out := map[fact]factInfo{}
 	for i := range r.Findings {
 		f := &r.Findings[i]
-		if f.Severity == model.OK {
+		if f.Severity == model.OK || notFacts[f.ID] {
 			continue
 		}
 		info := factInfo{title: f.Title, check: f.Check, category: f.Category}
@@ -76,12 +77,29 @@ type HostChanges struct {
 	label string
 }
 
+// notFacts are findings about the scan and not about the host, so they are
+// left out of a comparison. The kernel loads af_packet_diag for the first scan
+// after a boot and has it already for the next.
+var notFacts = map[string]bool{"network.packet_diag": true}
+
+// sameHost reports whether an earlier report is of the host cur is of. The
+// name a report gives is all there is to go by. When several reports of the
+// current set give the same name, as hosts left at "localhost" do, the name
+// tells nothing, and the file name has to match as well: a report kept as
+// web-01.json in both sets is taken as the same machine.
+func sameHost(cur, b *source) bool {
+	if b.report.Host.Hostname != cur.report.Host.Hostname {
+		return false
+	}
+	return !cur.shared || filepath.Base(b.file) == filepath.Base(cur.file)
+}
+
 // earlierFor picks the report to compare cur with: the newest one of the same
 // host that was scanned before it.
 func earlierFor(cur *source, baseline []*source) *source {
 	var best *source
 	for _, b := range baseline {
-		if b.report.Host.Hostname != cur.report.Host.Hostname || !b.report.ScannedAt.Before(cur.report.ScannedAt) {
+		if !sameHost(cur, b) || !b.report.ScannedAt.Before(cur.report.ScannedAt) {
 			continue
 		}
 		if best == nil || b.report.ScannedAt.After(best.report.ScannedAt) {
@@ -97,9 +115,12 @@ func compare(cur *source, baseline []*source) HostChanges {
 	if old == nil {
 		hc.Note = "no earlier report"
 		for _, b := range baseline {
-			if b.report.Host.Hostname == cur.report.Host.Hostname {
+			if sameHost(cur, b) {
 				hc.Note = "the earlier reports of this host are not older than this one"
 				break
+			}
+			if b.report.Host.Hostname == cur.report.Host.Hostname {
+				hc.Note = "not compared: several reports name this host, and no earlier report has this one's file name to tell which is its own"
 			}
 		}
 		return hc

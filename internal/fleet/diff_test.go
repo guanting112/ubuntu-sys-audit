@@ -1,6 +1,7 @@
 package fleet
 
 import (
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -245,5 +246,76 @@ func TestIDFilterAppliesToChanges(t *testing.T) {
 	hc := changesFor(run(t, Options{Paths: []string{cur}, Baseline: []string{old}, ID: "ssh.*"}), "web-01")
 	if got := keys(hc.Added); got != "info ssh.keys eve ssh-ed25519 SHA256:zzz" {
 		t.Errorf("added = %s", got)
+	}
+}
+
+// Fresh cloud hosts all call themselves "localhost". Matching by that name
+// compared three machines with one earlier report.
+func TestHostsThatShareANameAreComparedByFileName(t *testing.T) {
+	port := func(p string) model.Finding {
+		return finding("network.listeners", model.Info, "Listening ports", "tcp 0.0.0.0:"+p+" uid=0 sshd exe=/usr/sbin/sshd")
+	}
+	byFile := func(res *Result, file string) *HostChanges {
+		for i := range res.Changes {
+			if filepath.Base(res.Changes[i].File) == file {
+				return &res.Changes[i]
+			}
+		}
+		return nil
+	}
+	old, cur := t.TempDir(), t.TempDir()
+	write(t, old, "a.json", earlierScan("localhost", port("22")))
+	write(t, old, "b.json", earlierScan("localhost", port("2222")))
+	write(t, cur, "a.json", scan("localhost", port("22")))
+	write(t, cur, "b.json", scan("localhost", port("2222"), port("4444")))
+
+	res := run(t, Options{Paths: []string{cur}, Baseline: []string{old}})
+	if a := byFile(res, "a.json"); a == nil || a.Note != "" || len(a.Added)+len(a.Removed) != 0 || filepath.Base(a.EarlierFile) != "a.json" {
+		t.Errorf("a.json did not change and must be compared with the earlier a.json: %+v", a)
+	}
+	b := byFile(res, "b.json")
+	if b == nil || keys(b.Added) != "info network.listeners tcp 0.0.0.0:4444 uid=0 sshd exe=/usr/sbin/sshd" || len(b.Removed) != 0 {
+		t.Errorf("b.json should show exactly its new port: %+v", b)
+	}
+
+	// With other file names nothing says which earlier report is whose, so
+	// none is compared, and the roll-up says why.
+	other := t.TempDir()
+	write(t, other, "x.json", earlierScan("localhost", port("22")))
+	write(t, other, "y.json", earlierScan("localhost", port("2222")))
+	res = run(t, Options{Paths: []string{cur}, Baseline: []string{other}})
+	for _, file := range []string{"a.json", "b.json"} {
+		c := byFile(res, file)
+		if c == nil || !strings.Contains(c.Note, "several reports name this host") || len(c.Added)+len(c.Removed) != 0 {
+			t.Errorf("%s must not be compared with a report that may be another machine's: %+v", file, c)
+		}
+	}
+
+	// One host under one name is still found whatever its files are called.
+	old, cur = t.TempDir(), t.TempDir()
+	write(t, old, "monday.json", earlierScan("web-01", port("22")))
+	write(t, cur, "friday.json", scan("web-01", port("22"), port("4444")))
+	res = run(t, Options{Paths: []string{cur}, Baseline: []string{old}})
+	if c := changesFor(res, "web-01"); c == nil || len(c.Added) != 1 {
+		t.Errorf("a host with a name of its own is matched by that name: %+v", c)
+	}
+}
+
+// The first scan after a boot makes the kernel load af_packet_diag and says
+// so. The next scan finds it loaded. That is the scan's doing, not a change.
+func TestNoticeAboutTheScanItselfIsNotAChange(t *testing.T) {
+	notice := finding("network.packet_diag", model.Info, "The kernel auto-loaded af_packet_diag while BPF filters were read")
+	old, cur := t.TempDir(), t.TempDir()
+	write(t, old, "a.json", earlierScan("web-01", notice))
+	write(t, cur, "a.json", scan("web-01"))
+	res := run(t, Options{Paths: []string{cur}, Baseline: []string{old}})
+	if c := changesFor(res, "web-01"); c == nil || c.Note != "" || len(c.Added)+len(c.Removed) != 0 {
+		t.Errorf("the notice going away is not a change on the host: %+v", c)
+	}
+	write(t, cur, "a.json", scan("web-01", notice))
+	write(t, old, "a.json", earlierScan("web-01"))
+	res = run(t, Options{Paths: []string{cur}, Baseline: []string{old}})
+	if c := changesFor(res, "web-01"); c == nil || len(c.Added)+len(c.Removed) != 0 {
+		t.Errorf("the notice appearing is not a change on the host: %+v", c)
 	}
 }

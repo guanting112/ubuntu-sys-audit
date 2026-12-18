@@ -28,6 +28,7 @@ const maxReportBytes = 64 << 20
 type source struct {
 	file   string
 	label  string // the host name, with the file name added when hosts share it
+	shared bool   // another report of the same set names the same host
 	report *model.Report
 }
 
@@ -166,6 +167,7 @@ func load(paths []string) ([]*source, []Unreadable) {
 	for _, s := range out {
 		s.label = hostName(s.report)
 		if count[s.report.Host.Hostname] > 1 {
+			s.shared = true
 			s.label += " (" + filepath.Base(s.file) + ")"
 		}
 	}
