@@ -4,6 +4,8 @@ Notable changes in each release. The release workflow publishes a version's sect
 
 ## [Unreleased]
 
+## [0.2.0] - 2026-12-19
+
 ### Fixed
 
 - A self-compiled nginx in the range of nginx.org advisories was reported as Info, because nginx.org no longer states a severity on its advisories page. An advisory without a severity now rates the affected version High.
@@ -22,6 +24,7 @@ Notable changes in each release. The release workflow publishes a version's sect
 ### Changed
 
 - Building requires Go 1.27.5.
+- The built-in end of life dates are those of 2026-12-18.
 
 ## [0.1.18] - 2026-11-05
 
